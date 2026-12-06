@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.57
+// @version      2.3.58
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -4185,7 +4185,23 @@ async function garageApiSweep() {
     return new Promise((resolve,reject)=>GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',timeout:15000,
       onload:r=>{if(r.status!==200||!r.response)return reject(new Error('Tile fetch failed'));
         const bytes=new Uint8Array(r.response);let binary='';for(let n=0;n<bytes.length;n+=8192){binary+=String.fromCharCode(...bytes.subarray(n,n+8192));}
-        resolve({data:btoa(binary),mimeType:/\.webp(?:\?|$)/i.test(url)?'image/webp':'image/png'});},onerror:()=>reject(new Error('Tile download failed')),
+        // Current challenge images can have opaque URLs or JPEG encoding.
+        // Identify actual bytes instead of incorrectly labelling JPEG as PNG.
+        let mimeType='';
+        if(bytes.length>=8 && bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71)
+          mimeType='image/png';
+        else if(bytes.length>=3 && bytes[0]===255&&bytes[1]===216&&bytes[2]===255)
+          mimeType='image/jpeg';
+        else if(bytes.length>=12 && binary.slice(0,4)==='RIFF' && binary.slice(8,12)==='WEBP')
+          mimeType='image/webp';
+        else if(bytes.length>=6 && binary.slice(0,3)==='GIF')
+          mimeType='image/gif';
+        if(!mimeType){
+          const match=String(r.responseHeaders||'').match(/^content-type:\s*(image\/(?:png|jpeg|webp|gif))/im);
+          mimeType=match?.[1]?.toLowerCase()||'';
+        }
+        if(!mimeType)return reject(new Error('Unsupported tile image encoding (no recognised PNG/JPEG/WebP/GIF signature)'));
+        resolve({data:btoa(binary),mimeType});},onerror:()=>reject(new Error('Tile download failed')),
       ontimeout:()=>reject(new Error('Tile download timed out'))}));
   }
   // Whole-grid vision backup. Eight images, original question, one AI request.
@@ -4256,7 +4272,7 @@ async function garageApiSweep() {
     function geminiApiRequest(url,key,payload){
     return new Promise((resolve,reject)=>GM_xmlhttpRequest({
       method:payload?'POST':'GET',url,timeout:55000,
-      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      headers:{'Content-Type':'application/json','x-goog-api-key':key,'Api-Revision':'2026-05-20'},
       ...(payload?{data:JSON.stringify(payload)}:{}),
       onload:r=>{
         let data={};
@@ -5080,7 +5096,10 @@ async function garageApiSweep() {
     return steps.filter(step=>step?.type==='model_output').flatMap(step=>
       Array.isArray(step.content)?step.content.filter(c=>c?.type==='text'&&
         typeof c.text==='string').map(c=>c.text):[]).join('') ||
-      (typeof interaction.output_text==='string'?interaction.output_text:'');
+      (typeof interaction.output_text==='string'?interaction.output_text:'') ||
+      (Array.isArray(interaction.output)?interaction.output.flatMap(item=>
+        Array.isArray(item?.content)?item.content.filter(part=>typeof part.text==='string').map(part=>part.text):
+        (typeof item?.text==='string'?[item.text]:[])).join(''):'');
   }
   async function testOpenAiBrowserRoute(){
     const key=String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim();
@@ -5663,7 +5682,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.57</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.58</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6526,7 +6545,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.57 loaded — updated photo-grid detection and vision diagnostics', 'info');
+    log('Mobsteria v2.3.58 loaded — current challenge images, MIME-safe vision and diagnostics', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
