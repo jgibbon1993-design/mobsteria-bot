@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.50
+// @version      2.3.51
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -80,7 +80,7 @@
     missions: { claimVisible: true, navigateToCheck: false, checkMinutes: 5 },
     // Drug trading runs: buy where cheap, travel, sell where dear. Also sells crafted drugs at the best market.
     // Default paired route: A Silverton, B The Docks; saved custom routes remain unchanged.
-    bullets: { minCash:0, checkSeconds:15 },
+    bullets: { minCash:0, operatingReserve:150000, checkSeconds:15 },
     trading: { cityA:1, cityB:2, loopTravel:false, minProfitPct: 0, minNetProfit: 1, keepCash: 0, maxRisk: 20, sellCrafted: true, sellInventory: true },
     // Organised crime: join public OCs (and accept invites) in your preferred roles
     oc: { roles: [4, 2, 3, 5], acceptInvites: true, travel: false, contribute: true,
@@ -2230,7 +2230,8 @@ async function garageApiSweep() {
   async function doBullets() {
     if(!S.modules.bullets)return false;
     if(now()<num(st.nextBulletCheckAt||0))return false;
-    const minCash=Math.max(0,Number(S.bullets?.minCash ?? 0));
+    const minCash=Math.max(0,Number(S.bullets?.minCash ?? 0),
+      S.scheduler.mode==='arsenal'?Number(S.bullets?.operatingReserve||0):0);
     const cash=Number(st.char?.money);
     if(!Number.isFinite(cash)||cash<=minCash){
       st.nextBulletCheckAt=now()+30000;
@@ -2261,20 +2262,38 @@ async function garageApiSweep() {
       st.nextBulletCheckAt=now()+30000;
       return false;
     }
+    const localPrice=Number(factory.bullet_price);
+    if(Number.isFinite(localPrice)&&localPrice>0)st.localBulletPrice=localPrice;
+    const alternative=(Array.isArray(data.all_factories)?data.all_factories:[])
+      .filter(c=>c?.is_mine!==true&&Number(c?.available_bullets)>0&&
+        Number(c?.bullet_price)>0&&Number(c.bullet_price)<localPrice*.82)
+      .sort((a,b)=>Number(a.bullet_price)-Number(b.bullet_price))[0];
+    if(alternative&&(!st.lastFactoryPriceNote||now()-st.lastFactoryPriceNote>3600000)){
+      st.lastFactoryPriceNote=now();
+      log('Bullet prices: '+alternative.location+' $'+Number(alternative.bullet_price).toLocaleString()+
+        ' each vs $'+localPrice.toLocaleString()+' locally; compare flight cost before changing city','info');
+    }
     const packs=Array.isArray(factory.packs)?factory.packs:[];
     const eligible=packs.filter(p=>
       Number.isSafeInteger(Number(p.id))&&Number(p.id)>0&&
       Number(p.quantity)>0&&Number.isFinite(Number(p.total_price))&&
       Number(p.total_price)>0&&Number(p.total_price)<=liveCash-minCash);
-    // Prefer maximum total bullets (including bonuses); for equal quantities
-    // choose the lowest unit cost, then the largest nominal box.
-    eligible.sort((a,b)=>{
-      const qa=Number(a.quantity)+Number(a.bonus_bullets||0);
-      const qb=Number(b.quantity)+Number(b.bonus_bullets||0);
-      return qb-qa || Number(a.total_price)/qa-Number(b.total_price)/qb ||
-        Number(b.quantity)-Number(a.quantity);
-    });
-    const pack=eligible[0];
+    // Optimise across up to two server purchase slots, not just one pack.
+    const slots=Math.min(2,Math.max(1,Number(character.packs_remaining)||1));
+    const units=pack=>Number(pack.quantity)+Math.max(0,Number(pack.bonus_bullets||0));
+    let best=null;
+    for(let i=0;i<eligible.length;i++){
+      const first=eligible[i],cost=Number(first.total_price);
+      const choices=[{first,units:units(first),cost}];
+      if(slots>1)for(let j=0;j<eligible.length;j++){
+        if(i===j)continue;
+        const second=eligible[j],total=cost+Number(second.total_price);
+        if(total<=liveCash-minCash)choices.push({first,units:units(first)+units(second),cost:total});
+      }
+      for(const x of choices)if(!best||x.units>best.units||
+        (x.units===best.units&&x.cost<best.cost))best=x;
+    }
+    const pack=best?.first;
     if(!pack){
       st.nextBulletCheckAt=now()+30000;
       return false;
@@ -5431,7 +5450,9 @@ async function garageApiSweep() {
         <label class="settings-toggle"><span>Auto-lock cars with 60+ cargo capacity only</span><input type="checkbox" data-easy="garage.protect"></label>
         <label class="f" for="mbx-easy-bullets-threshold">Auto-buy bullet cash threshold ($) — switch under Core activities</label>
         <input id="mbx-easy-bullets-threshold" type="number" min="0" step="10000" value="${S.bullets.minCash}">
-        <div class="mini-note">Default $0. This reserve is protected when buying bullets; the biggest affordable pack is selected. Two purchases are allowed before the factory's cooldown. Other bot activities continue between checks.</div>
+        <label class="f" for="mbx-operating-reserve">Protect cash for trading / repairs ($)</label>
+        <input id="mbx-operating-reserve" type="number" min="0" step="10000" value="${S.bullets.operatingReserve}">
+        <div class="mini-note">Arsenal mode protects at least $150,000 working cash by default. Buys the best affordable two-pack combination including bonus bullets.</div>
         <label class="settings-toggle"><span>Crush low-capacity cars in current district</span><input type="checkbox" data-easy="garage.crushLocal"></label>
         <div class="action-row"><button class="soft-btn" id="mbx-advanced">Advanced controls</button><button class="soft-btn" id="mbx-export-easy">Export diagnostics</button></div>
         <details class="guide"><summary>How does idle waiting work?</summary><p>When nothing is ready, the bot can sleep up to your selected idle-check interval (2 minutes by default, 5 minutes maximum). It still checks earlier for game-specific cooldowns, near-full Empire income, OC actions and predicted resource readiness. A successful action continues after the normal short action gap; server rate limits remain authoritative.</p></details>
@@ -5485,6 +5506,13 @@ async function garageApiSweep() {
           save();
         };
       }
+      const reserveInput=bd.querySelector('#mbx-operating-reserve');
+      if(reserveInput)reserveInput.onchange=()=>{
+        const value=Number(reserveInput.value);
+        if(!Number.isFinite(value)||value<0){reserveInput.value=String(S.bullets.operatingReserve);return;}
+        S.bullets.operatingReserve=Math.floor(value);
+        st.nextBulletCheckAt=0;metric('bullets').nextAllowed=0;st.nextAction=0;save();
+      };
       bd.querySelectorAll('[data-easy]').forEach(x=>{
         const path=x.dataset.easy;const keys=path.split('.');const last=keys.pop();const parent=keys.reduce((o,k)=>o[k],S);
         x.checked=!!parent[last];x.onchange=()=>{parent[last]=x.checked;if(path==='modules.bullets'){st.nextBulletCheckAt=0;metric('bullets').nextAllowed=0;st.nextAction=0;}st.resourceCycles={nerve:false,focus:false,wit:false};st.resourceTargets={};save();};
