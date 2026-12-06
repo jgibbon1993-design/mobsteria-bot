@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.47-test
+// @version      2.3.48
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -80,8 +80,8 @@
     missions: { claimVisible: true, navigateToCheck: false, checkMinutes: 5 },
     // Drug trading runs: buy where cheap, travel, sell where dear. Also sells crafted drugs at the best market.
     // Default paired route: A Silverton, B The Docks; saved custom routes remain unchanged.
-    bullets: { minCash:1000000, checkSeconds:15 },
-    trading: { cityA:1, cityB:2, loopTravel:true, minProfitPct: 0, minNetProfit: 1, keepCash: 0, maxRisk: 20, sellCrafted: true, sellInventory: true },
+    bullets: { minCash:0, checkSeconds:15 },
+    trading: { cityA:1, cityB:2, loopTravel:false, minProfitPct: 0, minNetProfit: 1, keepCash: 0, maxRisk: 20, sellCrafted: true, sellInventory: true },
     // Organised crime: join public OCs (and accept invites) in your preferred roles
     oc: { roles: [4, 2, 3, 5], acceptInvites: true, travel: false, contribute: true,
       // Join a suitable public OC first. If none exists, only prepare/host
@@ -126,7 +126,7 @@
       witStartPct: 80,
       witReserve: 35,
       alternateResources: false,
-      mode: 'balanced', // balanced | xp | money | progression | custom
+      mode: 'arsenal', // arsenal | balanced | xp | money | progression | custom
       singleTab: true, // Prevent duplicate action loops in the same browser profile
       emptyBackoffMs: 5000,
       idleCadenceSeconds: 120, // 2-minute default ceiling; resource/module deadlines still win.
@@ -1063,7 +1063,7 @@
     return {...store,success_rate:estimate,estimated_heat_odds:true};
   }
   function objective() {
-    if (S.scheduler.mode === 'money') return 'money';
+    if (S.scheduler.mode === 'money' || S.scheduler.mode === 'arsenal') return 'money';
     if (S.scheduler.mode === 'xp' || S.scheduler.mode === 'progression') return 'xp';
     return S.scheduler.customObjective === 'money' ? 'money' : S.scheduler.customObjective === 'xp' ? 'xp' : 'balanced';
   }
@@ -2215,7 +2215,7 @@ async function garageApiSweep() {
   async function doBullets() {
     if(!S.modules.bullets)return false;
     if(now()<num(st.nextBulletCheckAt||0))return false;
-    const minCash=Math.max(0,Number(S.bullets?.minCash)??1000000);
+    const minCash=Math.max(0,Number(S.bullets?.minCash ?? 0));
     const cash=Number(st.char?.money);
     if(!Number.isFinite(cash)||cash<=minCash){
       st.nextBulletCheckAt=now()+30000;
@@ -2250,7 +2250,7 @@ async function garageApiSweep() {
     const eligible=packs.filter(p=>
       Number.isSafeInteger(Number(p.id))&&Number(p.id)>0&&
       Number(p.quantity)>0&&Number.isFinite(Number(p.total_price))&&
-      Number(p.total_price)>0&&Number(p.total_price)<=liveCash);
+      Number(p.total_price)>0&&Number(p.total_price)<=liveCash-minCash);
     // Prefer maximum total bullets (including bonuses); for equal quantities
     // choose the lowest unit cost, then the largest nominal box.
     eligible.sort((a,b)=>{
@@ -3662,12 +3662,13 @@ async function garageApiSweep() {
   // User-defined normal priority for all built-in modes. The selected mode
   // still controls the XP/money objective, but not the preferred activity order.
   // Deadlines and readiness guards can temporarily promote time-sensitive work.
+  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','jobs','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
   const USER_PRIORITY_ORDER = ['crimes','gta','heists','jobs','oc','workshop','gym','busting','smuggling','trading','garage','bullets','bosses','empire','mobpass','missions','dailies'];
   const XP_PRIORITY_ORDER = ['crimes','gta','heists','busting','jobs','oc',
     'dailies','missions','mobpass','bosses','gym','empire','workshop',
     'smuggling','trading','bullets','garage'];
   const STRATEGY_ORDER = {
-    balanced: USER_PRIORITY_ORDER, xp: XP_PRIORITY_ORDER,
+    arsenal: ARSENAL_PRIORITY_ORDER, balanced: USER_PRIORITY_ORDER, xp: XP_PRIORITY_ORDER,
     money: USER_PRIORITY_ORDER, progression: USER_PRIORITY_ORDER,
   };
   const availableModule = Object.fromEntries(MODULE_ORDER);
@@ -3714,6 +3715,11 @@ async function garageApiSweep() {
     // which has not had a check for 2 minutes earns a fair turn. Respect
     // individual nextAllowed backoffs, resource refill and server rate limits.
     const xpRush=S.scheduler.mode==='xp';
+    if(S.scheduler.mode==='arsenal'){
+      for(const key of ['dailies','mobpass','missions','empire','garage','bullets']){
+        if(S.modules[key] && at>=metric(key).nextAllowed)raise(key);
+      }
+    }
     const overdue=runOrder
       .filter(([key])=>S.modules[key] && at>=metric(key).nextAllowed &&
         at-Number(metric(key).lastCheckAt||0)>=
@@ -3903,6 +3909,7 @@ async function garageApiSweep() {
   // Experimental photographic category solver; API key is stored locally.
   const PHOTO_KEY_STORE='mbx_nocaptchaai_key_local';
   const GEMINI_KEY_STORE='mbx_gemini_photo_key_local';
+  const PHOTO_FALLBACK_STORE='mbx_photo_backup_v2348';
   const GEMINI_MODEL='gemini-3.6-flash';
   const GEMINI_FALLBACK_MODEL='gemini-3.5-flash-lite';
   const photoRetryAfter=new Map();
@@ -4127,7 +4134,25 @@ async function garageApiSweep() {
       if(!equalPhotoIndices(alreadySelected,[]))throw new Error('Photo grid already has selected tiles; leaving manual selections untouched');
       const original=tiles.map(t=>t.img.currentSrc||t.img.src).join('|');
       log('Photo classification: '+dom.instruction,'info');
-      const chosen=await classifyPhotoChallenge(dom.instruction,tiles);
+      let chosen;
+    try {chosen=await classifyPhotoChallenge(dom.instruction,tiles);}
+    catch(primaryError){
+      if(GM_getValue(PHOTO_FALLBACK_STORE,false)!==true)throw primaryError;
+      const backupKey=String(GM_getValue(PHOTO_KEY_STORE,'')||'').trim();
+      if(!backupKey)throw primaryError;
+      const q=String(dom.instruction||'').trim();
+      if(/\b(not|except|without|unless|don't|do not|none|only)\b/i.test(q))throw primaryError;
+      const match=q.match(/^(?:select|click|choose|pick)\s+(?:all\s+)?(?:images?|photos?|pictures?|tiles?)?\s*(?:of|with|containing|showing)?\s*(?:the\s+)?([a-z][a-z\s-]{1,45})[.!?]?$/i);
+      if(!match)throw primaryError;
+      const category=match[1].trim().replace(/[.!?]+$/,'');
+      if(!category)throw primaryError;
+      log('Gemini failed; attempting NoCaptchaAI backup tile classification','warn');
+      const images=await Promise.all(tiles.map(t=>photoImageBase64(t.img.currentSrc||t.img.src)));
+      const decisions=[];
+      for(let i=0;i<images.length;i++)decisions.push(await classifyPhotoTile(backupKey,images[i].data,category,i+1));
+      chosen=decisions.flatMap((yes,i)=>yes?[tiles[i].index]:[]);
+      if(!chosen.length||chosen.length===8)throw new Error('Ambiguous backup result; use manual verification');
+    }
       const current=photoTiles();
       if(current.length!==8||current.map(t=>t.img.currentSrc||t.img.src).join('|')!==original)
         throw new Error('Challenge changed while AI was processing');
@@ -4779,6 +4804,10 @@ async function garageApiSweep() {
       .catch(error=>log('Gemini route: '+String(error.message||error),'warn'));
   }
   document.addEventListener('click',e=>{
+    if(e.target?.closest?.('#mbx-photo-fallback')){
+      const next=!GM_getValue(PHOTO_FALLBACK_STORE,false);GM_setValue(PHOTO_FALLBACK_STORE,next);
+      attemptedSolves.clear();log('NoCaptchaAI backup '+(next?'enabled':'disabled'),'info');renderBody();return;
+    }
     if(e.target?.closest?.('#mbx-test-gemini-route')){testGeminiBrowserRoute();return;}
     if(!e.target?.closest?.('#mbx-set-gemini-key'))return;
     const value=window.prompt('Gemini API key for photographic challenges (stored in Tampermonkey):',
@@ -5183,6 +5212,30 @@ async function garageApiSweep() {
   #mbx .simple-settings .settings-toggle{display:flex;align-items:center;justify-content:space-between;padding:10px 2px;border-bottom:1px solid #2c3946}
   #mbx .simple-settings .settings-toggle input{width:auto;accent-color:#6aa9e4;margin:0}
   #mbx .log{font-size:10.5px;overflow-wrap:anywhere}
+
+  /* Mob Command: redesigned compact dashboard */
+  #mbx{width:398px!important;background:#0b1423!important;color:#ecf5ff!important;border:1px solid #355871!important;border-radius:18px!important;box-shadow:0 24px 65px #000b!important;font:13px system-ui,sans-serif!important}
+  #mbx .hd{background:linear-gradient(105deg,#163449,#101b2d)!important;padding:15px!important;border-bottom:1px solid #315067!important}
+  #mbx .ttl{font-size:14px!important;font-weight:850!important;letter-spacing:.10em!important;color:#fff!important}
+  #mbx .tabs{gap:6px!important;padding:10px 12px 0!important}
+  #mbx .tab{min-height:38px;padding:10px 3px!important;border-radius:10px!important;background:#1b2c42!important;color:#bcd2e4!important;font-weight:700!important}
+  #mbx .tab.act{background:#194c4b!important;border:1px solid #42cbaa!important;color:#c5fff0!important}
+  #mbx .bd{background:#0f1c2d!important;padding:14px!important}
+  #mbx .mbx-hero{padding:18px 15px;margin:0 0 10px;background:radial-gradient(circle at 85% 10%,#256655,transparent 55%),linear-gradient(135deg,#18344e,#132b40);border:1px solid #3b756e;border-radius:15px}
+  #mbx .mbx-eyebrow{color:#6ff0ca;font-size:9px;font-weight:850;letter-spacing:.16em}
+  #mbx .mbx-hero-title{color:#fff;font-size:21px;font-weight:850;letter-spacing:-.03em;margin:5px 0 10px}
+  #mbx .mbx-hero-caption{color:#c1f8e9;font-size:10px;font-weight:800;letter-spacing:.05em}
+  #mbx .mbx-quick-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  #mbx .mbx-quick-links button{min-height:39px;background:#1b3549;color:#edfbff;border:1px solid #376077;border-radius:10px;font-size:11px;font-weight:700;cursor:pointer}
+  #mbx .big-btn{min-height:46px;background:#27c6a3!important;color:#052a24!important;border-color:#5decce!important;border-radius:11px!important}
+  #mbx .big-btn.stopped{background:#40576b!important;color:#fff!important;border-color:#7292ae!important}
+  #mbx .soft-btn,#mbx .nav-back{background:#233e54!important;color:#e7f7ff!important;border-color:#466980!important;border-radius:10px!important}
+  #mbx .summary-card,#mbx .guide{background:#15273b!important;border:1px solid #31526c!important;border-radius:13px!important}
+  #mbx .section-head{color:#67e0c2!important}
+  #mbx .simple-mod{padding:12px 3px!important}
+  #mbx .simple-mod button.enabled{background:#176c55!important;border-color:#3dd4a7!important}
+  #mbx button:focus-visible,#mbx input:focus-visible,#mbx select:focus-visible{outline:2px solid #6ff0ca!important;outline-offset:2px}
+  @media(max-width:430px){#mbx{width:calc(100vw - 12px)!important}}
   `;
 
   function el(tag, attrs = {}, html = '') {
@@ -5204,17 +5257,22 @@ async function garageApiSweep() {
     root.style.top = S.panel.y + 'px';
     root.style.maxHeight = S.panel.min ? 'none' : Math.max(90, window.innerHeight - S.panel.y - 10) + 'px';
   }
+  if(!GM_getValue('mbx_arsenal_first_v2348',false)){
+    S.scheduler.mode='arsenal';S.modules.bullets=true;S.bullets.minCash=0;
+    S.trading.loopTravel=false;GM_setValue('mbx_arsenal_first_v2348',true);save();
+  }
+
   function buildUI() {
     document.head.appendChild(el('style', {}, css));
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
-      <div class="hd"><span class="dot" id="mbx-dot"></span><div class="ttl">Mob<b>steria</b> <span style="color:#91a4b8;font-weight:500">Control</span></div>
+      <div class="hd"><span class="dot" id="mbx-dot"></span><div class="ttl">MOB<span style="color:#38dcbb"> / </span>COMMAND <small style="font-size:9px;color:#9fb3c8">2.3.48</small></div>
         <button class="soft-btn" id="mbx-quick-run" type="button" title="Pause or resume the bot">${S.running?'Stop':'Start'}</button>
         <button class="soft-btn" id="mbx-captcha-refresh" title="Reload page for a different puzzle (manual)" hidden>New CAPTCHA</button>
         <button class="ib" id="mbx-min" title="Minimise">&#8211;</button></div>
       <div class="tabs">
-        <div class="tab" data-tab="home">Home</div><div class="tab" data-tab="modules">Activities</div>
-        <div class="tab" data-tab="options">Options</div><div class="tab" data-tab="log">Activity</div></div>
+        <div class="tab" data-tab="home">Dashboard</div><div class="tab" data-tab="modules">Modules</div>
+        <div class="tab" data-tab="options">Strategy</div><div class="tab" data-tab="log">Logs</div></div>
       <div class="bd" id="mbx-bd"></div>`;
     document.body.appendChild(root);
     if (S.panel.min) root.classList.add('min');
@@ -5271,7 +5329,8 @@ async function garageApiSweep() {
     const tab = S.panel.tab;
     if (tab === 'home' || tab === 'status') {
       bd.innerHTML = `
-        <div class="simple-title">Your automation</div>
+        <div class="mbx-hero"><div class="mbx-eyebrow">PRIORITY ENGINE ACTIVE</div><div class="mbx-hero-title">Build your arsenal</div><div class="mbx-hero-caption">01 BULLETS → 02 CASH → 03 RANK</div></div>
+         <div class="mbx-quick-links"><button data-jump="modules">Activities</button><button data-jump="options">Cash &amp; strategy</button><button data-jump="log">Logs</button></div>
         <div class="hint">Choose a goal, press Start, and the bot uses its resources when useful. It doesn't need to click every few seconds.</div>
         <div class="action-row"><button class="big-btn ${S.running?'stopped':''}" id="mbx-run">${S.running?'Pause bot':'Start bot'}</button><button class="soft-btn" id="mbx-refresh">Refresh status</button></div>
         <div id="mbx-state" class="state"></div>
@@ -5296,6 +5355,7 @@ async function garageApiSweep() {
         </details>
         <details class="guide"><summary>How to use the bot</summary>
         <p><b>1.</b> Select XP or Money in Options.<br><b>2.</b> Turn game activities on or off under Activities.<br><b>3.</b> Press Start. The bot checks resources at sensible intervals, and waits through jail or CAPTCHA interruptions. Use Activity to see actions and errors.</p></details>`;
+      bd.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>{S.panel.tab=b.dataset.jump;save();renderBody();});
       bd.querySelector('#mbx-run').onclick=toggleBotRunning;
       bd.querySelector('#mbx-refresh').onclick=async()=>{
         if(st.busy)return;
@@ -5330,7 +5390,7 @@ async function garageApiSweep() {
           <div class="hint">Saved automatically. Continuous travel alternates between these two cities even without profitable cargo, paying each fare if affordable. Turn it off in Advanced for profit-gated trips. This is Drug Market trading, not Supply Lines smuggling.</div>
         </div>
         <label class="f" for="mbx-easy-mode">Main objective</label>
-        <select id="mbx-easy-mode"><option value="xp">Earn XP and rank up</option><option value="money">Make money</option><option value="balanced">Balance XP and money</option><option value="progression">Unlock new activities</option><option value="custom">My saved priority order</option></select>
+        <select id="mbx-easy-mode"><option value="arsenal">Arsenal: bullets, cash, then rank</option><option value="xp">Earn XP and rank up</option><option value="money">Make money</option><option value="balanced">Balance XP and money</option><option value="progression">Unlock new activities</option><option value="custom">My saved priority order</option></select>
         <label class="f" for="mbx-easy-check">How often to re-check while idle</label>
         <select id="mbx-easy-check"><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes (default)</option><option value="300">5 minutes</option></select>
         <div class="hint">2 minutes is the default idle ceiling, not a forced sleep: resource readiness, OC phases, smuggling, Workshop, Empire and other active deadlines can wake the bot earlier.</div>
@@ -5343,7 +5403,7 @@ async function garageApiSweep() {
         <label class="settings-toggle"><span>Auto-lock cars with 60+ cargo capacity only</span><input type="checkbox" data-easy="garage.protect"></label>
         <label class="f" for="mbx-easy-bullets-threshold">Auto-buy bullet cash threshold ($) — switch under Core activities</label>
         <input id="mbx-easy-bullets-threshold" type="number" min="0" step="10000" value="${S.bullets.minCash}">
-        <div class="mini-note">Default $1,000,000. Buy only when current cash exceeds this amount; the biggest affordable pack is selected. Two purchases are allowed before the factory's cooldown. Other bot activities continue between checks.</div>
+        <div class="mini-note">Default $0. This reserve is protected when buying bullets; the biggest affordable pack is selected. Two purchases are allowed before the factory's cooldown. Other bot activities continue between checks.</div>
         <label class="settings-toggle"><span>Crush low-capacity cars in current district</span><input type="checkbox" data-easy="garage.crushLocal"></label>
         <div class="action-row"><button class="soft-btn" id="mbx-advanced">Advanced controls</button><button class="soft-btn" id="mbx-export-easy">Export diagnostics</button></div>
         <details class="guide"><summary>How does idle waiting work?</summary><p>When nothing is ready, the bot can sleep up to your selected idle-check interval (2 minutes by default, 5 minutes maximum). It still checks earlier for game-specific cooldowns, near-full Empire income, OC actions and predicted resource readiness. A successful action continues after the normal short action gap; server rate limits remain authoritative.</p></details>
@@ -5605,6 +5665,8 @@ async function garageApiSweep() {
           <div class="tog"><span>Detect and describe challenges</span><div class="sw" data-b="challengeAssist"></div></div>
           <div class="tog"><span>Auto-solve supported CAPTCHAs (local)</span><div class="sw" data-b="autoSolveChallenges"></div></div>
           <div class="hint">Photo puzzles (birds, fish, nature): use Gemini Vision. CapSolver has no documented support for Mobsteria's custom 2x4 image grid.</div>
+          <button type="button" class="soft-btn" id="mbx-photo-fallback">NoCaptchaAI backup: ${GM_getValue(PHOTO_FALLBACK_STORE,false)?"ON":"OFF"}</button>
+          <div class="hint">Optional backup classifies eight photographs separately; may use eight paid tasks. Ambiguous questions remain manual.</div>
           <button type="button" class="soft-btn" id="mbx-set-gemini-key">Set Gemini Vision key (photo puzzles)</button>
           <button type="button" class="soft-btn" id="mbx-test-gemini-route">Test Gemini Firefox route</button>
           <button type="button" class="soft-btn" id="mbx-set-nocaptcha-key">Legacy NoCaptchaAI key</button>
@@ -5697,7 +5759,7 @@ async function garageApiSweep() {
     if (stateEl) { stateEl.className = 'state ' + cls; stateEl.textContent = text; }
 
     const strategyEl = root.querySelector('#mbx-strategy-state');
-    if (strategyEl) strategyEl.textContent = ({xp:'XP focus',money:'Money focus',balanced:'Balanced',progression:'Progression',custom:'Custom'}[S.scheduler.mode]||'Balanced');
+    if (strategyEl) strategyEl.textContent = ({arsenal:'Bullets → Cash → Rank',xp:'XP focus',money:'Money focus',balanced:'Balanced',progression:'Progression',custom:'Custom'}[S.scheduler.mode]||'Balanced');
     const nextEl=root.querySelector('#mbx-next-state');
     const dueAt=S.running?Math.max(now(),Number(st.nextAction||0)):0;
     if(nextEl)nextEl.textContent=S.running?(dueAt>now()?fmt(Math.ceil((dueAt-now())/1000)):'Now'):'Paused';
