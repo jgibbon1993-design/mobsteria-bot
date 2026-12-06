@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.55
+// @version      2.3.56
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -5575,7 +5575,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.55</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.56</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -5686,6 +5686,11 @@ async function garageApiSweep() {
   ];
   function commandGo(page,section=''){
     if(section)S.panel.open=section;
+    if(page!=='find'){
+      commandQuery='';
+      const search=root?.querySelector('#mbx-find');
+      if(search)search.value='';
+    }
     S.panel.tab=page;save();renderBody();
     const bd=root?.querySelector('#mbx-bd');if(bd)bd.scrollTop=0;
   }
@@ -6322,7 +6327,12 @@ async function garageApiSweep() {
     else if (S.running && st.paused) { cls = 'wait'; dcls = 'wait'; text = `Waiting (${st.paused.reason})`; }
     else if (S.running) { dcls = 'on'; text = `Running${st.char ? ' in ' + st.char.location : ''}`; }
     if (dot) dot.className = 'dot ' + dcls;
-    if (stateEl) { stateEl.className = 'state ' + cls; stateEl.textContent = text; }
+    if (stateEl) {
+      const compact=stateEl.classList.contains('mbx-status');
+      stateEl.className=(compact?'mbx-status ':'')+'state '+cls;
+      stateEl.textContent=text;
+      if(compact)stateEl.title=text;
+    }
 
     const strategyEl = root.querySelector('#mbx-strategy-state');
     if (strategyEl) strategyEl.textContent = S.scheduler.mode==='arsenal'?
@@ -6420,7 +6430,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.55 loaded — compact navigation and instant setting search', 'info');
+    log('Mobsteria v2.3.56 loaded — compact command UI, search and accessible controls', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
