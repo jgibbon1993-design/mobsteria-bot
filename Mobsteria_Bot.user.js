@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.54
+// @version      2.3.55
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -5477,6 +5477,70 @@ async function garageApiSweep() {
   #mbx .simple-mod button.enabled{background:#176c55!important;border-color:#3dd4a7!important}
   #mbx button:focus-visible,#mbx input:focus-visible,#mbx select:focus-visible{outline:2px solid #6ff0ca!important;outline-offset:2px}
   @media(max-width:430px){#mbx{width:calc(100vw - 12px)!important}}
+
+  /* Compact Command UI 2.3.55: restrained, responsive, discoverable */
+  #mbx{width:330px!important;max-width:calc(100vw - 12px)!important;background:#0e141d!important;
+    color:#e6edf6!important;border:1px solid #2c3745!important;border-radius:10px!important;
+    box-shadow:0 12px 38px #000a!important;font:12px system-ui,-apple-system,sans-serif!important}
+  #mbx .hd{padding:7px 9px!important;min-height:42px;background:#141c27!important;
+    border-bottom:1px solid #2c3745!important;gap:7px!important}
+  #mbx .ttl{font-size:12px!important;font-weight:850!important;letter-spacing:.04em!important;color:#fff!important}
+  #mbx .v{color:#8293a7;font-size:9px;font-weight:500;letter-spacing:0}
+  #mbx:not(.min) #mbx-quick-run,#mbx.min #mbx-quick-run{display:inline-flex!important;min-height:28px!important;
+    padding:5px 10px!important;border-radius:6px!important;border-color:#338a6e!important;
+    background:#195b48!important;color:#e8fff4!important;font-weight:800!important;font-size:11px!important}
+  #mbx .mbx-search{padding:7px 9px 2px;flex:0 0 auto}
+  #mbx #mbx-find{width:100%;height:32px;background:#192635;border:1px solid #33445a;color:#eef6fb;
+    border-radius:6px;padding:0 10px;font:11px system-ui,sans-serif}
+  #mbx #mbx-find::placeholder{color:#8ba0b4}
+  #mbx .tabs{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;
+    gap:2px!important;padding:5px 7px 7px!important;background:#0e141d}
+  #mbx .tab{display:grid;place-items:center;min-width:0;min-height:33px!important;padding:4px 1px!important;
+    background:transparent!important;border:1px solid transparent!important;border-radius:6px!important;
+    font:750 9.5px system-ui,sans-serif!important;color:#95a8b9!important;cursor:pointer}
+  #mbx .tab.act{background:#1b3d36!important;border-color:#337866!important;color:#dcfff2!important}
+  #mbx .tab:hover{background:#1d2c39!important}
+  #mbx .bd{padding:8px 10px 12px!important;background:#0e141d!important;overflow-y:auto!important;min-height:0}
+  #mbx .mbx-page{display:flex;flex-direction:column;gap:8px}
+  #mbx .mbx-page h3{color:#e8f5fb;font-size:14px;font-weight:850;margin:0}
+  #mbx .mbx-muted{font-size:10px;color:#93a6b8;line-height:1.4}
+  #mbx .mbx-section{border:1px solid #2a3949;background:#151f2b;border-radius:7px;padding:7px 9px}
+  #mbx .mbx-st{font-size:10px;color:#b6d6cd;font-weight:800;letter-spacing:.05em;margin-bottom:4px}
+  #mbx .mbx-line{min-height:34px;padding:5px 0;display:flex;align-items:center;justify-content:space-between;
+    gap:8px;border-bottom:1px solid #283444}
+  #mbx .mbx-line:last-child{border:0}
+  #mbx .mbx-line span{flex:1;min-width:0;font-size:11px;color:#e4ecf3;font-weight:650}
+  #mbx .mbx-line small{display:block;color:#8699ad;font-size:9px;font-weight:400;margin-top:2px}
+  #mbx .mbx-toggle{min-width:44px;height:26px;border-radius:5px;border:1px solid #46596a;
+    background:#263341;color:#a9b9c8;cursor:pointer;font-size:10px;font-weight:800}
+  #mbx .mbx-toggle.on{background:#1b6049;color:#d8fff0;border-color:#3ca17a}
+  #mbx .mbx-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:6px}
+  #mbx .mbx-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+  #mbx .mbx-field label{color:#afc0d0;font-size:9.5px}
+  #mbx .mbx-field input,#mbx .mbx-field select{width:100%;height:30px;padding:0 6px;
+    border:1px solid #46596a;border-radius:6px;background:#1a2939;color:#eef6fb;font-size:11px}
+  #mbx .mbx-link,#mbx .mbx-action{cursor:pointer;background:#1d2b3a;border:1px solid #35495d;
+    border-radius:6px;color:#e2edf7;padding:8px 9px;text-align:left;font:650 11px system-ui,sans-serif}
+  #mbx .mbx-link{display:flex;align-items:center;justify-content:space-between;min-height:34px}
+  #mbx .mbx-link small{display:block;color:#8da3b4;font-size:9px;margin-top:2px}
+  #mbx .mbx-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  #mbx .mbx-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #mbx .mbx-stat{border-radius:6px;background:#182536;padding:7px;border:1px solid #2b3e53}
+  #mbx .mbx-stat small{display:block;color:#93a8bd;font-size:9px;margin-bottom:3px}
+  #mbx .mbx-stat strong{display:block;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #mbx .mbx-status{padding:6px 8px;margin:0!important;border-radius:6px;border:1px solid #315f51;
+    background:#172d28;color:#c1eed8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10px}
+  #mbx .mbx-status.wait{background:#36281a;border-color:#62492a;color:#f0cb96}
+  #mbx .mbx-status.bad{background:#361c28;border-color:#613b4a;color:#f0a9b3}
+  #mbx .mbx-quick{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  #mbx .mbx-quick button{cursor:pointer;border-radius:7px;background:#172638;border:1px solid #2b4960;
+    min-height:42px;padding:7px 8px;color:#e7f8f4;font-size:11px;font-weight:700;text-align:left}
+  #mbx .mbx-quick small{display:block;font-weight:400;color:#91a6b7;font-size:9px;margin-top:2px}
+  #mbx .mbx-row{display:flex;justify-content:space-between;gap:8px;align-items:center;margin:5px 0}
+  #mbx .mbx-foot{color:#7e94a9;font-size:9px;line-height:1.4}
+  #mbx.min .tabs,#mbx.min .bd,#mbx.min .mbx-search{display:none!important}
+  #mbx button:focus-visible,#mbx input:focus-visible,#mbx select:focus-visible{outline:2px solid #67d2af!important;outline-offset:1px}
+  @media(max-width:350px){#mbx{width:calc(100vw - 12px)!important}#mbx .tab{font-size:9px!important}}
   `;
 
   function el(tag, attrs = {}, html = '') {
@@ -5498,6 +5562,9 @@ async function garageApiSweep() {
     root.style.top = S.panel.y + 'px';
     root.style.maxHeight = S.panel.min ? 'none' : Math.max(90, window.innerHeight - S.panel.y - 10) + 'px';
   }
+  if(!GM_getValue('mbx_ui_2355_setup',false)){
+    S.panel.tab='home';GM_setValue('mbx_ui_2355_setup',true);save();
+  }
   if(!GM_getValue('mbx_arsenal_first_v2348',false)){
     S.scheduler.mode='arsenal';S.modules.bullets=true;S.bullets.minCash=0;
     S.trading.loopTravel=false;GM_setValue('mbx_arsenal_first_v2348',true);save();
@@ -5507,13 +5574,20 @@ async function garageApiSweep() {
     document.head.appendChild(el('style', {}, css));
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
-      <div class="hd"><span class="dot" id="mbx-dot"></span><div class="ttl">MOB<span style="color:#38dcbb"> / </span>COMMAND <small style="font-size:9px;color:#9fb3c8">2.3.48</small></div>
-        <button class="soft-btn" id="mbx-quick-run" type="button" title="Pause or resume the bot">${S.running?'Stop':'Start'}</button>
-        <button class="soft-btn" id="mbx-captcha-refresh" title="Reload page for a different puzzle (manual)" hidden>New CAPTCHA</button>
-        <button class="ib" id="mbx-min" title="Minimise">&#8211;</button></div>
-      <div class="tabs">
-        <div class="tab" data-tab="home">Dashboard</div><div class="tab" data-tab="modules">Modules</div>
-        <div class="tab" data-tab="options">Strategy</div><div class="tab" data-tab="log">Logs</div></div>
+      <div class="hd"><span class="dot" id="mbx-dot"></span>
+        <div class="ttl">MOB CTRL <span class="v">2.3.55</span></div>
+        <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
+        <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
+        <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
+      <div class="mbx-search"><input id="mbx-find" type="search" aria-label="Search bot settings"
+        placeholder="⌕  Find a setting or action…" autocomplete="off"></div>
+      <nav class="tabs" aria-label="Bot sections">
+        <button class="tab" data-tab="home">Home</button>
+        <button class="tab" data-tab="bullets">Bullets</button>
+        <button class="tab" data-tab="cash">Cash</button>
+        <button class="tab" data-tab="rank">Rank</button>
+        <button class="tab" data-tab="solver">Solver</button>
+        <button class="tab" data-tab="more">More</button></nav>
       <div class="bd" id="mbx-bd"></div>`;
     document.body.appendChild(root);
     if (S.panel.min) root.classList.add('min');
@@ -5533,7 +5607,21 @@ async function garageApiSweep() {
       root.classList.toggle('min', S.panel.min);
       fitPanelToViewport(); save();
     };
-    root.querySelectorAll('.tab').forEach((t) => (t.onclick = () => { S.panel.tab = t.dataset.tab; save(); renderBody(); }));
+    root.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+      commandQuery='';const input=root.querySelector('#mbx-find');if(input)input.value='';
+      commandGo(t.dataset.tab);
+    });
+    const find=root.querySelector('#mbx-find');
+    find.oninput=()=>{commandQuery=find.value;S.panel.tab='find';save();renderBody();};
+    find.onkeydown=e=>{
+      if(e.key==='Escape'){commandQuery='';find.value='';commandGo('home');e.preventDefault();}
+      if(e.key==='Enter'){const first=root.querySelector('[data-cmd-page]');if(first){first.click();e.preventDefault();}}
+    };
+    document.addEventListener('keydown',e=>{
+      if(e.key!=='/'||e.ctrlKey||e.metaKey||e.altKey||
+        /^(input|textarea|select)$/i.test(e.target?.tagName||'')||e.target?.isContentEditable)return;
+      if(!S.panel.min){e.preventDefault();find.focus();}
+    });
 
     // drag
     const hd = root.querySelector('.hd');
@@ -5563,9 +5651,224 @@ async function garageApiSweep() {
     else renderStatus();
   }
 
+
+  /* New compact task-focused navigation. Legacy detailed controls remain reachable. */
+  let commandQuery='';
+  const CMD_INDEX=[
+    ['Bullet factory / packs','bullets','','bullets buy stock price'],
+    ['Working cash reserve','bullets','','protect money capital'],
+    ['Crusher, garage and car sales','bullets','','repair sell crush cars'],
+    ['Daily rewards / MOB Pass','bullets','','claim free prizes'],
+    ['Piracy, downloading and sales','cash','','risk files sell'],
+    ['Empire, Laundrette income','cash','','collect dirty money business'],
+    ['Trading destinations / city pair','options','','travel route'],
+    ['Trading and smuggling','cash','','drug market profit'],
+    ['Criminal jobs','cash','','multiplayer money bullet rewards'],
+    ['Organised crime (OC) roles','settings','oc','invites hosting'],
+    ['Crimes and burglary','rank','','nerve xp risk'],
+    ['GTA and heists','rank','','focus wit'],
+    ['Gym, bosses and busting','rank','','energy jail'],
+    ['Resource thresholds / priority','strategy','','nerve focus wit burst'],
+    ['Gemini AI key and connection','solver','','captcha solver'],
+    ['OpenAI vision backup','solver','','api key gpt model captcha'],
+    ['Challenge reload','solver','','captcha refresh'],
+    ['All module switches','modules','','activities on off'],
+    ['Garage safety and fees','settings','garage','protected capacity'],
+    ['Piracy limits and nerve','settings','piracy','caught'],
+    ['Workshop and drugs','settings','drugs','craft material'],
+    ['OC leader and invites','settings','oc','start teams'],
+    ['Mission claims','settings','missions','story'],
+    ['General technical settings','settings','general','delays refresh notifications'],
+    ['Detailed strategy and presets','strategy','','custom order'],
+    ['Health diagnostics','health','','errors stats'],
+    ['Activity log','log','','history'],
+    ['Export diagnostic report','more','','download']
+  ];
+  function commandGo(page,section=''){
+    if(section)S.panel.open=section;
+    S.panel.tab=page;save();renderBody();
+    const bd=root?.querySelector('#mbx-bd');if(bd)bd.scrollTop=0;
+  }
+  function cmdRead(path){return path.split('.').reduce((v,k)=>v?.[k],S);}
+  function cmdSet(path,value){
+    const names=path.split('.'),name=names.pop(),target=names.reduce((v,k)=>v?.[k],S);
+    if(!target||!Object.prototype.hasOwnProperty.call(target,name))return;
+    target[name]=value;save();st.nextAction=0;
+    if(path.startsWith('bullets.')){st.nextBulletCheckAt=0;metric('bullets').nextAllowed=0;}
+    if(path.startsWith('garage.'))st.lastGarageCheck=0;
+    if(path.startsWith('trading.')){st.lastTradeCheck=0;metric('trading').nextAllowed=0;}
+    if(path.startsWith('empire.'))st.lastEmpireCheck=0;
+    if(path.startsWith('piracy.'))st.lastPiracyCheck=0;
+  }
+  const cmdModule=(id,name,detail='')=>`<div class="mbx-line"><span>${escapeHtml(name)}
+    ${detail?`<small>${escapeHtml(detail)}</small>`:''}</span>
+    <button class="mbx-toggle ${S.modules[id]?'on':''}" data-cmd-module="${id}" aria-pressed="${!!S.modules[id]}">${S.modules[id]?'ON':'OFF'}</button></div>`;
+  const cmdToggle=(key,name,detail='')=>`<div class="mbx-line"><span>${escapeHtml(name)}
+    ${detail?`<small>${escapeHtml(detail)}</small>`:''}</span>
+    <button class="mbx-toggle ${cmdRead(key)?'on':''}" data-cmd-toggle="${key}" aria-pressed="${!!cmdRead(key)}">${cmdRead(key)?'ON':'OFF'}</button></div>`;
+  const cmdField=(key,label,min=0,max=1000000000,step=1)=>`<div class="mbx-field">
+    <label>${escapeHtml(label)}</label><input type="number" min="${min}" max="${max}" step="${step}"
+      data-cmd-field="${key}" value="${escapeHtml(cmdRead(key))}"></div>`;
+  const cmdSection=(name,content)=>`<section class="mbx-section">
+    <div class="mbx-st">${escapeHtml(name)}</div>${content}</section>`;
+  const cmdLink=(name,page,section='',desc='')=>`<button class="mbx-link" data-cmd-page="${page}" data-cmd-sec="${section}">
+    <span>${escapeHtml(name)}${desc?`<small>${escapeHtml(desc)}</small>`:''}</span>›</button>`;
+  function renderCommandPage(){
+    const tab=S.panel.tab,bd=root.querySelector('#mbx-bd');
+    root.querySelectorAll('.tab').forEach(t=>t.classList.toggle('act',t.dataset.tab===tab));
+    let html='';
+    const title=(name,desc)=>`<h3>${name}</h3>${desc?`<div class="mbx-muted">${desc}</div>`:''}`;
+    if(tab==='home'){
+      html=title('Overview','Start/Stop is always at the top. Find anything with search.')+
+        `<div id="mbx-state" class="mbx-status"></div>
+          <div class="mbx-stats">
+            <div class="mbx-stat"><small>Cash</small><strong id="mbx-cash-state">—</strong></div>
+            <div class="mbx-stat"><small>Next scan</small><strong id="mbx-next-state">—</strong></div>
+            <div class="mbx-stat"><small>Goal</small><strong id="mbx-strategy-state">—</strong></div>
+          </div>
+          <div class="mbx-section"><div class="mbx-row"><span class="mbx-muted">Doing</span><strong id="mbx-current-action">—</strong></div>
+            <div class="mbx-row"><span class="mbx-muted">Next</span><strong id="mbx-next-module">—</strong></div>
+            <div id="mbx-waiting-for" class="mbx-muted"></div></div>
+          <div class="mbx-quick">
+            <button data-cmd-page="bullets">Bullets<small>Factory · crusher</small></button>
+            <button data-cmd-page="cash">Cash<small>Piracy · Empire</small></button>
+            <button data-cmd-page="rank">Ranking<small>Crimes · GTA</small></button>
+            <button data-cmd-page="solver">AI solver<small>Gemini · OpenAI</small></button>
+          </div>`+
+        cmdSection('Quick switches',cmdModule('bullets','Buy bullets')+
+          cmdModule('garage','Crusher and garage')+cmdModule('piracy','Piracy income'))+
+        `<div class="mbx-foot">Press / to find a control. Drag the header to move this panel.</div>`;
+    }else if(tab==='bullets'){
+      html=title('Bullets','Factory, crusher, budget and claims in one view.')+
+        cmdSection('Collection',cmdModule('bullets','Bullet factory','Optimises available packs')+
+          cmdModule('garage','Garage / car crusher')+
+          cmdModule('dailies','Daily reward claims'))+
+        cmdSection('Buying budget',`<div class="mbx-grid">${cmdField('bullets.operatingReserve','Working cash reserve ($)',0,1e9,1000)}
+          ${cmdField('bullets.minCash','Extra protected cash ($)',0,1e9,1000)}</div>
+          <div class="mbx-foot">Arsenal mode keeps the higher reserve available for earning.</div>`)+
+        cmdSection('Car decisions',cmdToggle('garage.crushLocal','Crush eligible cars')+
+          cmdToggle('garage.repair','Profitable repairs')+
+          cmdToggle('garage.sellForCash','Sell when better for bullets')+
+          cmdToggle('garage.protect','Protect cargo cars'))+
+        cmdSection('Other rewards',cmdModule('jobs','Criminal jobs')+
+          cmdModule('mobpass','MOB Pass')+cmdModule('missions','Mission claims'))+
+        cmdLink('Garage fees, capacity and shipping','settings','garage');
+    }else if(tab==='cash'){
+      html=title('Cash','Fund bullets without wasting travel costs.')+
+        cmdSection('Earning modules',cmdModule('piracy','Piracy file sales')+
+          cmdModule('empire','Empire & Laundrette')+
+          cmdModule('jobs','Criminal jobs')+
+          cmdModule('smuggling','Supply Lines')+
+          cmdModule('trading','Drug market trading')+
+          cmdModule('workshop','Workshop'))+
+        cmdSection('Profit protection',`<div class="mbx-grid">
+          ${cmdField('piracy.maxRiskPct','Piracy max risk (%)',1,50)}
+          ${cmdField('trading.minNetProfit','Trade minimum profit ($)',1,1e9,1)}</div>`+
+          cmdToggle('trading.loopTravel','Travel without cargo','Off avoids empty fares')+
+          cmdToggle('empire.collectAny','Collect Empire cash early'))+
+        `<div class="mbx-actions"><button class="mbx-action" data-cmd-page="options">Trading cities ›</button>
+          <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="piracy">Piracy options ›</button>
+          <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="drugs">Drugs and smuggling ›</button>
+          <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="jobs">Job limits ›</button></div>`;
+    }else if(tab==='rank'){
+      html=title('Ranking','Spend spare resources on XP after collecting bullets.')+
+        cmdSection('Goal',`<div class="mbx-field"><label>Automation strategy</label><select id="mbx-cmd-strategy">
+        ${[['arsenal','Arsenal → cash → rank'],['xp','XP first'],['money','Cash first'],['balanced','Balanced'],
+          ['progression','Progression'],['custom','Custom']].map(([k,t])=>
+          `<option value="${k}" ${S.scheduler.mode===k?'selected':''}>${t}</option>`).join('')}</select></div>`)+
+        cmdSection('XP modules',cmdModule('crimes','Crimes / burglary')+
+          cmdModule('gta','GTA')+cmdModule('heists','Heists')+
+          cmdModule('gym','Gym')+cmdModule('busting','Jail busts')+
+          cmdModule('bosses','Boss fights')+
+          cmdModule('jailtime','Jail activities'))+
+        cmdSection('Resource use',cmdToggle('scheduler.batchResources','Spend resources in batches')+
+          `<div class="mbx-grid">${cmdField('scheduler.nerveStartPct','Nerve start %',40,100)}
+          ${cmdField('scheduler.focusStartPct','Focus start %',40,100)}
+          ${cmdField('scheduler.nerveStopPct','Nerve stop %',0,95)}
+          ${cmdField('scheduler.witReserve','OC wit reserve',0,250)}</div>`)+
+        cmdLink('Detailed scheduler and priority order','strategy');
+    }else if(tab==='solver'){
+      html=title('AI solver','Both providers and controls are on this page.')+
+        cmdSection('Challenge handling',cmdToggle('autoSolveChallenges','Automatically solve')+
+          cmdToggle('challengeAssist','Show challenge information')+
+          `<button class="mbx-action" id="mbx-cmd-captcha-reload">Reload visible CAPTCHA</button>`)+
+        cmdSection('Gemini (primary)',`<div class="mbx-actions">
+            <button class="mbx-action" id="mbx-set-gemini-key">Set Gemini key</button>
+            <button class="mbx-action" id="mbx-test-gemini-route">Test Gemini</button></div>`)+
+        cmdSection('OpenAI (backup)',`<div class="mbx-actions">
+            <button class="mbx-action" id="mbx-openai-enabled">Backup ${GM_getValue(OPENAI_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
+            <button class="mbx-action" id="mbx-set-openai-key">${GM_getValue(OPENAI_KEY_STORE,'')?'Change API key':'Set API key'}</button></div>
+            <div class="mbx-grid"><div class="mbx-field"><label>Vision model</label>
+              <select id="mbx-openai-model">${OPENAI_MODELS.map(m=>
+                `<option value="${m}" ${GM_getValue(OPENAI_MODEL_STORE,'gpt-4o-mini')===m?'selected':''}>${m}</option>`).join('')}</select></div>
+              <div class="mbx-field"><label>Connection</label><button class="mbx-action" id="mbx-test-openai-route">Test OpenAI</button></div></div>
+            <div class="mbx-foot">Backup runs if Gemini fails. OpenAI API billing is separate from ChatGPT.</div>`);
+    }else if(tab==='more'){
+      html=title('Tools & settings','Direct links to all the original controls.')+
+        cmdSection('Automation',cmdLink('All module switches','modules')+
+          cmdLink('Custom priority and timing','strategy')+
+          cmdLink('Trading cities and options','options'))+
+        cmdSection('Detailed settings',cmdLink('Organised crime / OC roles','settings','oc')+
+          cmdLink('Garage, crushing and repairs','settings','garage')+
+          cmdLink('Workshop, drugs and smuggling','settings','drugs')+
+          cmdLink('Piracy risks and downloads','settings','piracy')+
+          cmdLink('Crimes, burglary and jail','settings','crimes')+
+          cmdLink('General / reload / notifications','settings','general'))+
+        cmdSection('Reports',cmdLink('Activity log','log')+
+          cmdLink('Module health and errors','health')+
+          `<button class="mbx-action" data-cmd-export>Export diagnostics</button>`);
+    }else if(tab==='find'){
+      const terms=commandQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const matches=terms.length?CMD_INDEX.filter(x=>terms.every(t=>x.join(' ').toLowerCase().includes(t))):CMD_INDEX.slice(0,10);
+      html=title('Find a control',terms.length?'Results for “'+escapeHtml(commandQuery.slice(0,75))+'”':'Common settings')+
+        `<div class="mbx-muted">${matches.length} match${matches.length===1?'':'es'}</div>`+
+        (matches.length?matches.map(x=>cmdLink(x[0],x[1],x[2])).join(''):
+        `<div class="mbx-section"><span class="mbx-muted">Try “OC”, “solver”, “bullet”, “garage”, “travel”, or “money”.</span></div>`);
+    }
+    bd.innerHTML=`<div class="mbx-page">${html}</div>`;
+    bd.querySelectorAll('[data-cmd-page]').forEach(button=>button.onclick=()=>commandGo(
+      button.dataset.cmdPage,button.dataset.cmdSec||''));
+    bd.querySelectorAll('[data-cmd-module]').forEach(button=>button.onclick=()=>{
+      const key=button.dataset.cmdModule;
+      if(!Object.prototype.hasOwnProperty.call(S.modules,key))return;
+      S.modules[key]=!S.modules[key];save();st.nextAction=0;
+      if(S.modules[key]&&BASE_ORDER.includes(key))metric(key).nextAllowed=0;
+      if(key==='bullets')st.nextBulletCheckAt=0;
+      if(key==='piracy')st.lastPiracyCheck=0;
+      if(key==='garage')st.lastGarageCheck=0;
+      button.classList.toggle('on',!!S.modules[key]);
+      button.textContent=S.modules[key]?'ON':'OFF';
+      button.setAttribute('aria-pressed',String(!!S.modules[key]));
+    });
+    bd.querySelectorAll('[data-cmd-toggle]').forEach(button=>button.onclick=()=>{
+      const path=button.dataset.cmdToggle;
+      cmdSet(path,!cmdRead(path));
+      button.classList.toggle('on',!!cmdRead(path));
+      button.textContent=cmdRead(path)?'ON':'OFF';
+      button.setAttribute('aria-pressed',String(!!cmdRead(path)));
+    });
+    bd.querySelectorAll('[data-cmd-field]').forEach(field=>field.onchange=()=>{
+      const value=Number(field.value);
+      if(!Number.isFinite(value)||value<Number(field.min)||value>Number(field.max)){
+        field.value=String(cmdRead(field.dataset.cmdField));return;
+      }
+      cmdSet(field.dataset.cmdField,Math.round(value));
+      field.value=String(cmdRead(field.dataset.cmdField));
+    });
+    const strategy=bd.querySelector('#mbx-cmd-strategy');
+    if(strategy)strategy.onchange=()=>{setStrategy(strategy.value);renderBody();};
+    const reload=bd.querySelector('#mbx-cmd-captcha-reload');
+    if(reload)reload.onclick=()=>root.querySelector('#mbx-captcha-refresh')?.click();
+    bd.querySelectorAll('[data-cmd-export]').forEach(b=>b.onclick=exportDiagnostics);
+    if(tab==='home')renderStatus();
+  }
+
   function renderBody() {
     if (!root) return;
-    root.querySelectorAll('.tab').forEach((t) => t.classList.toggle('act',t.dataset.tab===(['strategy','settings','health','advanced'].includes(S.panel.tab)?'options':S.panel.tab)));
+    if(['home','bullets','cash','rank','solver','more','find'].includes(S.panel.tab)){
+      renderCommandPage();return;
+    }
+    root.querySelectorAll('.tab').forEach(t=>t.classList.toggle('act',t.dataset.tab==='more'));
     const bd = root.querySelector('#mbx-bd');
     const tab = S.panel.tab;
     if (tab === 'home' || tab === 'status') {
@@ -5997,8 +6300,8 @@ async function garageApiSweep() {
       renderLog();
     }
     if(['strategy','settings','health'].includes(tab)) {
-      const back=document.createElement('button');back.className='nav-back';back.textContent='← Back to simple options';
-      back.onclick=()=>{S.panel.tab='options';save();renderBody();};bd.prepend(back);
+      const back=document.createElement('button');back.className='nav-back';back.textContent='← Back to tools';
+      back.onclick=()=>commandGo('more');bd.prepend(back);
     }
   }
 
@@ -6117,7 +6420,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria Bot V2.3.47-test loaded — XP priority, 90% bursts preserved', 'info');
+    log('Mobsteria v2.3.55 loaded — compact navigation and instant setting search', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
