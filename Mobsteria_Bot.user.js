@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.48
+// @version      2.3.49
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -10,7 +10,7 @@
 // @grant        GM_setValue
 // @connect      ntfy.sh
 // @connect      api.mobsteria.com
-// @connect      api.nocaptchaai.com
+// @connect      api.openai.com
 // @connect      generativelanguage.googleapis.com
 // @updateURL    https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.meta.js
 // @downloadURL  https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.user.js
@@ -3907,9 +3907,11 @@ async function garageApiSweep() {
   }
 
   // Experimental photographic category solver; API key is stored locally.
-  const PHOTO_KEY_STORE='mbx_nocaptchaai_key_local';
   const GEMINI_KEY_STORE='mbx_gemini_photo_key_local';
-  const PHOTO_FALLBACK_STORE='mbx_photo_backup_v2348';
+  const OPENAI_KEY_STORE='mbx_openai_vision_key_local';
+  const OPENAI_ENABLED_STORE='mbx_openai_vision_backup_enabled';
+  const OPENAI_MODEL_STORE='mbx_openai_vision_model';
+  const OPENAI_MODELS=['gpt-4o-mini','gpt-4o','gpt-4.1-mini'];
   const GEMINI_MODEL='gemini-3.6-flash';
   const GEMINI_FALLBACK_MODEL='gemini-3.5-flash-lite';
   const photoRetryAfter=new Map();
@@ -3920,23 +3922,6 @@ async function garageApiSweep() {
     if(candidates.length!==8)return [];
     return candidates.map(i=>({img:i,index:Number((i.currentSrc||i.src).match(/\/([0-7])\.(?:png|webp)(?:\?|$)/)[1])})).sort((a,b)=>a.index-b.index);
   }
-  function photoApi(method,url,payload){
-    return new Promise((resolve,reject)=>GM_xmlhttpRequest({method,url,timeout:25000,
-      headers:{'Content-Type':'application/json','apikey':String(payload?.clientKey||'')},data:JSON.stringify(payload),
-      onload:r=>{let json;try{json=JSON.parse(r.responseText)}catch{
-          return reject(new Error('AI HTTP '+r.status+' non-JSON reply: '+String(r.responseText||'empty').slice(0,180)));
-        }
-        if(r.status<200||r.status>=300||json.errorId){
-          const details=json.errorDescription||json.errorCode||json.message||json.error||
-            json.detail||json.details||json.errors||json.reason||json.title||json;
-          let msg=typeof details==='string'?details:JSON.stringify(details);
-          const secret=String(payload?.clientKey||'');
-          if(secret)msg=msg.replaceAll(secret,'[redacted]');
-          return reject(new Error('AI HTTP '+r.status+' (errorId '+String(json.errorId??'none')+'): '+String(msg).slice(0,300)));
-        }
-        resolve(json);},onerror:()=>reject(new Error('AI service unreachable')),
-      ontimeout:()=>reject(new Error('AI service timed out'))}));
-  }
   function photoImageBase64(url){
     return new Promise((resolve,reject)=>GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',timeout:15000,
       onload:r=>{if(r.status!==200||!r.response)return reject(new Error('Tile fetch failed'));
@@ -3944,45 +3929,72 @@ async function garageApiSweep() {
         resolve({data:btoa(binary),mimeType:/\.webp(?:\?|$)/i.test(url)?'image/webp':'image/png'});},onerror:()=>reject(new Error('Tile download failed')),
       ontimeout:()=>reject(new Error('Tile download timed out'))}));
   }
-  // v2.3.35 experiment: documented ClassificationTask accepts ONE base64 image per task.
-  // Never guess if the API responds with unrecognised classification fields.
-  function explicitPhotoBoolean(data) {
-    const sol=data?.solution||{};
-    const candidates=[sol.answer,sol.result,sol.label,sol.text,sol.classification,
-      data.answer,data.result,data.label,data.text,data.classification];
-    for(const value of candidates){
-      if(typeof value==='boolean')return value;
-      if(typeof value==='number'&&(value===0||value===1))return value===1;
-      if(typeof value!=='string')continue;
-      const v=value.trim().toLowerCase();
-      if(/^(yes|true|1|present|contains|match|positive)$/i.test(v))return true;
-      if(/^(no|false|0|absent|does not contain|not present|no match|negative)$/i.test(v))return false;
-    }
-    const diagnostic=JSON.stringify(sol||{}).slice(0,160);
-    throw new Error('Unsupported ClassificationTask answer format: '+diagnostic);
+  // Whole-grid vision backup. Eight images, original question, one AI request.
+  function openAiVisionRequest(key,url,method='POST',payload=null){
+    return new Promise((resolve,reject)=>GM_xmlhttpRequest({
+      method,url,timeout:50000,
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
+      ...(payload?{data:JSON.stringify(payload)}:{}),
+      onload:r=>{
+        let data={};
+        try{data=JSON.parse(r.responseText||'{}')}catch{
+          return reject(new Error('OpenAI HTTP '+r.status+' returned non-JSON response'));
+        }
+        if(r.status<200||r.status>=300){
+          const reason=String(data?.error?.message||data?.message||'request rejected')
+            .replaceAll(key,'[redacted]').slice(0,160);
+          const err=new Error('OpenAI HTTP '+r.status+': '+reason);
+          err.status=r.status;err.transient=[408,429,500,502,503,504].includes(r.status);
+          return reject(err);
+        }
+        resolve(data);
+      },
+      onerror:()=>{const err=new Error('OpenAI network error via browser route');err.transient=true;reject(err);},
+      ontimeout:()=>{const err=new Error('OpenAI vision timed out');err.transient=true;reject(err);}
+    }));
   }
-  async function classifyPhotoTile(key,body,category,index) {
-    const payload={clientKey:key,task:{
-      type:'ClassificationTask',
-      body,
-      question:'Does this image contain a '+category+'? Answer YES or NO.'
-    }};
-    const created=await photoApi('POST','https://api.nocaptchaai.com/createTask',payload);
-    if(!created.taskId && created.status!=='ready')
-      throw new Error('Tile '+index+': ClassificationTask returned no taskId');
-    let answer=created;
-    for(let n=0;answer.status!=='ready'&&n<16;n++){
-      if(answer.status==='failed')throw new Error('Tile '+index+': AI classification failed');
-      await sleep(1500);
-      answer=await photoApi('POST','https://api.nocaptchaai.com/getTaskResult',{clientKey:key,taskId:created.taskId});
+  async function classifyPhotoWithOpenAI(question,tiles){
+    const key=String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim();
+    if(!key)throw new Error('OpenAI backup API key not configured');
+    if(tiles.length!==8)throw new Error('Not a complete eight-photo puzzle');
+    const savedModel=String(GM_getValue(OPENAI_MODEL_STORE,'gpt-4o-mini')||'gpt-4o-mini');
+    const model=OPENAI_MODELS.includes(savedModel)?savedModel:'gpt-4o-mini';
+    const images=await Promise.all(tiles.map(t=>photoImageBase64(t.img.currentSrc||t.img.src)));
+    const prompt='Read and understand this exact image-selection question: '+JSON.stringify(String(question))+
+      '. Study the following eight separate photographs in order. For EACH photograph decide '+
+      'whether a person following that EXACT question would SELECT it, including NOT, EXCEPT, ONLY, '+
+      'and other negations. Answer JSON with exactly eight boolean values in a selections array, '+
+      'true means select and false means do not select. Never guess on unclear questions or photos.';
+    const content=[{type:'text',text:prompt}];
+    for(let i=0;i<images.length;i++){
+      content.push({type:'text',text:'Photograph '+(i+1)+' of 8'});
+      content.push({type:'image_url',image_url:{
+        url:'data:'+images[i].mimeType+';base64,'+images[i].data,detail:'auto'
+      }});
     }
-    if(answer.status!=='ready')throw new Error('Tile '+index+': classification timed out');
-    return explicitPhotoBoolean(answer);
+    const payload={model,store:false,max_completion_tokens:250,
+      messages:[{role:'user',content}],
+      response_format:{type:'json_schema',json_schema:{
+        name:'photo_selections',strict:true,
+        schema:{type:'object',properties:{selections:{type:'array',items:{type:'boolean'}}},
+          required:['selections'],additionalProperties:false}
+      }}
+    };
+    const reply=await openAiVisionRequest(key,'https://api.openai.com/v1/chat/completions','POST',payload);
+    const message=reply?.choices?.[0]?.message;
+    if(message?.refusal)throw new Error('OpenAI refused classification; manual verification required');
+    if(typeof message?.content!=='string')throw new Error('OpenAI returned no classification text');
+    let parsed;try{parsed=JSON.parse(message.content)}catch{throw new Error('OpenAI returned invalid JSON');}
+    const selections=parsed?.selections;
+    if(!Array.isArray(selections)||selections.length!==8||selections.some(v=>typeof v!=='boolean'))
+      throw new Error('OpenAI did not return eight boolean selections');
+    const chosen=selections.flatMap((v,i)=>v?[tiles[i].index]:[]);
+    if(!chosen.length||chosen.length===8)
+      throw new Error('OpenAI classification ambiguous (all or no tiles); manual verification required');
+    log('OpenAI vision '+model+' classified eight tiles ('+chosen.length+' selected)','good');
+    return chosen;
   }
-  // CapSolver's published classification tasks do not document arbitrary 2x4
-  // grids or categories such as birds/fish/nature. Use a general-purpose vision
-  // model only when the user explicitly provides a Gemini API key.
-  function geminiApiRequest(url,key,payload){
+    function geminiApiRequest(url,key,payload){
     return new Promise((resolve,reject)=>GM_xmlhttpRequest({
       method:payload?'POST':'GET',url,timeout:55000,
       headers:{'Content-Type':'application/json','x-goog-api-key':key},
@@ -4135,25 +4147,22 @@ async function garageApiSweep() {
       const original=tiles.map(t=>t.img.currentSrc||t.img.src).join('|');
       log('Photo classification: '+dom.instruction,'info');
       let chosen;
-    try {chosen=await classifyPhotoChallenge(dom.instruction,tiles);}
-    catch(primaryError){
-      if(GM_getValue(PHOTO_FALLBACK_STORE,false)!==true)throw primaryError;
-      const backupKey=String(GM_getValue(PHOTO_KEY_STORE,'')||'').trim();
-      if(!backupKey)throw primaryError;
-      const q=String(dom.instruction||'').trim();
-      if(/\b(not|except|without|unless|don't|do not|none|only)\b/i.test(q))throw primaryError;
-      const match=q.match(/^(?:select|click|choose|pick)\s+(?:all\s+)?(?:images?|photos?|pictures?|tiles?)?\s*(?:of|with|containing|showing)?\s*(?:the\s+)?([a-z][a-z\s-]{1,45})[.!?]?$/i);
-      if(!match)throw primaryError;
-      const category=match[1].trim().replace(/[.!?]+$/,'');
-      if(!category)throw primaryError;
-      log('Gemini failed; attempting NoCaptchaAI backup tile classification','warn');
-      const images=await Promise.all(tiles.map(t=>photoImageBase64(t.img.currentSrc||t.img.src)));
-      const decisions=[];
-      for(let i=0;i<images.length;i++)decisions.push(await classifyPhotoTile(backupKey,images[i].data,category,i+1));
-      chosen=decisions.flatMap((yes,i)=>yes?[tiles[i].index]:[]);
-      if(!chosen.length||chosen.length===8)throw new Error('Ambiguous backup result; use manual verification');
-    }
-      const current=photoTiles();
+      try{
+        chosen=await classifyPhotoChallenge(dom.instruction,tiles);
+      }catch(geminiError){
+        const enabled=GM_getValue(OPENAI_ENABLED_STORE,true)!==false;
+        const backupKey=String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim();
+        if(!enabled||!backupKey)throw geminiError;
+        log('Gemini failed; trying OpenAI whole-grid vision backup','warn');
+        try{chosen=await classifyPhotoWithOpenAI(dom.instruction,tiles);}
+        catch(openaiError){
+          const failure=new Error('Gemini: '+String(geminiError.message||'failed')+
+            ' / OpenAI: '+String(openaiError.message||'failed'));
+          failure.transient=Boolean(geminiError.transient||openaiError.transient);
+          throw failure;
+        }
+      }
+            const current=photoTiles();
       if(current.length!==8||current.map(t=>t.img.currentSrc||t.img.src).join('|')!==original)
         throw new Error('Challenge changed while AI was processing');
       for(let n=0;n<chosen.length;n++){
@@ -4164,7 +4173,7 @@ async function garageApiSweep() {
       const submit=challengeDom()?.button;
       const selected=selectedPhotoIndices(photoTiles());
       if(!submit||submit.disabled||!equalPhotoIndices(selected,[...chosen].sort((a,b)=>a-b)))
-        throw new Error('Photo verification not ready or selected tiles differ from Gemini answer');
+        throw new Error('Photo verification not ready or selected tiles differ from AI answer');
       submit.click();log('Photo challenge submitted ('+chosen.length+' tiles); awaiting server confirmation','good');
     }catch(e){
       st.challengeRecoveryReason=String(e.message).slice(0,130);
@@ -4775,27 +4784,17 @@ async function garageApiSweep() {
 
   // Firefox-route diagnostic, matching the TMN balance endpoint.
   // Uses the browser profile's network/proxy route, not Railway.
-  function testPhotoProviderRoute() {
-    const key=String(GM_getValue(PHOTO_KEY_STORE,'')||'').trim();
-    if(!key){log('NoCaptchaAI Firefox route: API key not configured','warn');return;}
-    log('Checking NoCaptchaAI over Firefox browser-profile route…','info');
-    GM_xmlhttpRequest({
-      method:'GET',
-      url:'https://api.nocaptchaai.com/balance?apiKey='+encodeURIComponent(key),
-      headers:{'Accept':'application/json','apikey':key},
-      timeout:20000,
-      onload:r=>{
-        let data={};try{data=JSON.parse(r.responseText||'{}')}catch{}
-        const bal=data.balance??data.credit??data.credits??data.data?.balance;
-        const credit=(typeof bal==='number'||typeof bal==='string')&&Number.isFinite(Number(bal))?Number(bal):null;
-        log('NoCaptchaAI Firefox route: HTTP '+r.status+(credit!==null?' · balance '+credit:'')+
-          (r.status===200?' · browser-profile route OK':' · request rejected'),(r.status===200?'good':'warn'));
-      },
-      onerror:()=>log('NoCaptchaAI Firefox route: network error (check Firefox proxy)','warn'),
-      ontimeout:()=>log('NoCaptchaAI Firefox route: timed out (check Firefox proxy)','warn')
-    });
+  function testOpenAiBrowserRoute(){
+    const key=String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim();
+    if(!key){log('OpenAI vision: set an API key first','warn');return;}
+    const chosen=String(GM_getValue(OPENAI_MODEL_STORE,'gpt-4o-mini')||'gpt-4o-mini');
+    const model=OPENAI_MODELS.includes(chosen)?chosen:'gpt-4o-mini';
+    log('Testing OpenAI API key and browser route…','info');
+    openAiVisionRequest(key,'https://api.openai.com/v1/models/'+encodeURIComponent(model),'GET')
+      .then(()=>log('OpenAI connection OK: '+model,'good'))
+      .catch(e=>log('OpenAI connection test: '+e.message,'warn'));
   }
-  function testGeminiBrowserRoute(){
+    function testGeminiBrowserRoute(){
     const key=String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim();
     if(!key){log('Gemini: set your API key in Advanced settings first','warn');return;}
     log('Checking Gemini through Firefox browser-profile route…','info');
@@ -4804,11 +4803,29 @@ async function garageApiSweep() {
       .catch(error=>log('Gemini route: '+String(error.message||error),'warn'));
   }
   document.addEventListener('click',e=>{
-    if(e.target?.closest?.('#mbx-photo-fallback')){
-      const next=!GM_getValue(PHOTO_FALLBACK_STORE,false);GM_setValue(PHOTO_FALLBACK_STORE,next);
-      attemptedSolves.clear();log('NoCaptchaAI backup '+(next?'enabled':'disabled'),'info');renderBody();return;
+    if(e.target?.closest?.('#mbx-openai-enabled')){
+      const next=GM_getValue(OPENAI_ENABLED_STORE,true)===false;
+      GM_setValue(OPENAI_ENABLED_STORE,next);attemptedSolves.clear();
+      log('OpenAI vision backup '+(next?'ON':'OFF'),'info');
+      renderBody();if(next)inspectChallenge();return;
     }
-    if(e.target?.closest?.('#mbx-test-gemini-route')){testGeminiBrowserRoute();return;}
+    if(e.target?.closest?.('#mbx-set-openai-key')){
+      const hasKey=Boolean(String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim());
+      const message=hasKey?
+        'OpenAI API key is saved. Enter a new key, CLEAR to remove, or Cancel to keep it.':
+        'Enter OpenAI API key for the vision backup (separate from ChatGPT Plus):';
+      const entered=window.prompt(message,'');
+      if(entered===null)return;
+      const value=entered.trim();
+      if(value.toUpperCase()==='CLEAR')GM_setValue(OPENAI_KEY_STORE,'');
+      else if(value)GM_setValue(OPENAI_KEY_STORE,value);
+      else return;
+      attemptedSolves.clear();
+      log(value.toUpperCase()==='CLEAR'?'OpenAI key cleared':'OpenAI key saved locally in Tampermonkey','info');
+      renderBody();if(value.toUpperCase()!=='CLEAR')inspectChallenge();return;
+    }
+    if(e.target?.closest?.('#mbx-test-openai-route')){testOpenAiBrowserRoute();return;}
+        if(e.target?.closest?.('#mbx-test-gemini-route')){testGeminiBrowserRoute();return;}
     if(!e.target?.closest?.('#mbx-set-gemini-key'))return;
     const value=window.prompt('Gemini API key for photographic challenges (stored in Tampermonkey):',
       String(GM_getValue(GEMINI_KEY_STORE,'')||''));
@@ -4818,19 +4835,15 @@ async function garageApiSweep() {
     log(value.trim()?'Gemini Vision key saved locally':'Gemini Vision key cleared','info');
     if(value.trim())inspectChallenge();
   });
-  document.addEventListener('click',e=>{
-    if(e.target?.closest?.('#mbx-test-nocaptcha-route')){testPhotoProviderRoute();return;}
-  });
-  document.addEventListener('click',e=>{
-    if(!e.target?.closest?.('#mbx-set-nocaptcha-key'))return;
-    const prior=GM_getValue(PHOTO_KEY_STORE,'');
-    const value=window.prompt('NoCaptchaAI API key (stored locally in Tampermonkey):',prior||'');
-    if(value===null)return;
-    GM_setValue(PHOTO_KEY_STORE,value.trim());
-    log(value.trim()?'Photo puzzle API key saved locally':'Photo puzzle API key cleared','info');
+  document.addEventListener('change',e=>{
+    if(e.target?.id!=='mbx-openai-model')return;
+    if(!OPENAI_MODELS.includes(e.target.value))return;
+    GM_setValue(OPENAI_MODEL_STORE,e.target.value);
+    attemptedSolves.clear();
+    log('OpenAI backup model: '+e.target.value,'info');
   });
 
-  /* =========================================================
+    /* =========================================================
    *  MAIN LOOP
    * ========================================================= */
   /* ---- Page following: open the matching game page while the bot works ---- */
@@ -5664,13 +5677,17 @@ async function garageApiSweep() {
           <div class="tog"><span>Close achievement &amp; level-up pop-ups</span><div class="sw" data-b="closePopups"></div></div>
           <div class="tog"><span>Detect and describe challenges</span><div class="sw" data-b="challengeAssist"></div></div>
           <div class="tog"><span>Auto-solve supported CAPTCHAs (local)</span><div class="sw" data-b="autoSolveChallenges"></div></div>
-          <div class="hint">Photo puzzles (birds, fish, nature): use Gemini Vision. CapSolver has no documented support for Mobsteria's custom 2x4 image grid.</div>
-          <button type="button" class="soft-btn" id="mbx-photo-fallback">NoCaptchaAI backup: ${GM_getValue(PHOTO_FALLBACK_STORE,false)?"ON":"OFF"}</button>
-          <div class="hint">Optional backup classifies eight photographs separately; may use eight paid tasks. Ambiguous questions remain manual.</div>
-          <button type="button" class="soft-btn" id="mbx-set-gemini-key">Set Gemini Vision key (photo puzzles)</button>
-          <button type="button" class="soft-btn" id="mbx-test-gemini-route">Test Gemini Firefox route</button>
-          <button type="button" class="soft-btn" id="mbx-set-nocaptcha-key">Legacy NoCaptchaAI key</button>
-          <button type="button" class="soft-btn" id="mbx-test-nocaptcha-route">Test NoCaptchaAI Firefox route</button>
+          <div class="hint">Gemini analyses the full eight-image question first. If it fails, OpenAI vision can assess the same entire puzzle. Uncertain outcomes stay manual.</div>
+          <div class="section-head">Primary · Google Gemini</div>
+          <button type="button" class="soft-btn" id="mbx-set-gemini-key">Set Gemini Vision key</button>
+          <button type="button" class="soft-btn" id="mbx-test-gemini-route">Test Gemini connection</button>
+          <div class="section-head">Backup · OpenAI Vision</div>
+          <button type="button" class="soft-btn" id="mbx-openai-enabled">OpenAI backup: ${GM_getValue(OPENAI_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
+          <button type="button" class="soft-btn" id="mbx-set-openai-key">Set OpenAI API key ${GM_getValue(OPENAI_KEY_STORE,'')?'(saved)':'(not set)'}</button>
+          <label class="f" for="mbx-openai-model">OpenAI model</label>
+          <select id="mbx-openai-model">${OPENAI_MODELS.map(m=>`<option value="${m}" ${GM_getValue(OPENAI_MODEL_STORE,'gpt-4o-mini')===m?'selected':''}>${m}</option>`).join('')}</select>
+          <button type="button" class="soft-btn" id="mbx-test-openai-route">Test OpenAI connection</button>
+          <div class="hint">OpenAI API billing is separate from ChatGPT. Its key is held in local Tampermonkey settings and used only for OpenAI API requests.</div>
           <div class="row2">
             <div><label class="f">Refresh if stuck (min)</label><input type="number" min="0" data-k="stuckReloadMins"></div>
             <div><label class="f">Refresh every (min)</label><input type="number" min="0" data-k="autoReloadMins"></div>
