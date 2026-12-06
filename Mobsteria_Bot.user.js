@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.52
+// @version      2.3.53
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -50,6 +50,7 @@
     running: false,
     modules: {
       crimes: true,
+      piracy: true,
       gta: true,
       heists: true,
       gym: true,
@@ -71,6 +72,7 @@
     },
     // Resource use is randomized and rotated; no fixed wait-for-resource thresholds.
     crimes: { keepNerve: 0, breakins: true, mixEnabled: true },
+    piracy: { sell:true,download:true,search:true,maxRiskPct:8,keepNerve:10,checkSeconds:60 },
     burglary: { maxJail: 30 },
     jail: {},
     jobs: { joinMultiplayer: true, waitForPending: true, keepDailyAttempts: 0 },
@@ -943,6 +945,32 @@
     if(!Array.isArray(empire?.operations) || !Array.isArray(businesses?.businesses)){
       empireNote('Empire response incomplete; no collection sent','warn');return false;
     }
+    // HAR-verified free conversion: the Laundrette turns each Dirty money
+    // material into cash (POST /empire/businesses/laundrette/convert {}).
+    const dirty=Math.floor(Math.max(0,Number(empire?.materials?.dirty_money)||0));
+    const laundrette=businesses.businesses.find(b=>b?.key==='laundrette'&&b?.owned===true);
+    if(S.scheduler.mode==='arsenal'&&dirty>0&&laundrette&&
+      now()-num(st.lastDirtyMoneyConvertAt)>120000){
+      st.lastDirtyMoneyConvertAt=now();
+      try{
+        const converted=await POST('/empire/businesses/laundrette/convert',{});
+        const item=converted?.collected;
+        const amount=Number(item?.cash);
+        if(item?.converted==='dirty_money'&&Number(item.quantity)>0&&
+          Number.isFinite(amount)&&amount>0){
+          st.stats.cash+=amount;st.lastCharAt=0;
+          st.lastEmpireCheck=0;
+          empireNote('Laundrette converted '+item.quantity+' Dirty Money into $'+
+            amount.toLocaleString()+' without buying supplies','good');
+          return true;
+        }
+        empireNote('Laundrette conversion reply not confirmed; no immediate retry','warn');
+        return false;
+      }catch(err){
+        empireNote('Laundrette conversion uncertain; retry only after fresh snapshot','warn');
+        return false;
+      }
+    }
     const opWaiting=empire.operations.reduce((n,o)=>n+Math.max(0,num(o.cash_waiting)),0);
     const tills=businesses.businesses.reduce((n,b)=>n+Math.max(0,num(b.till)),0);
     const pending=opWaiting+tills;
@@ -1320,6 +1348,97 @@
     await POST('/fight-club/train', { stat, reps });
     log(`Gym: trained ${stat} x${reps}`, 'good');
     return true;
+  }
+
+  // ---- Piracy: all endpoints/payloads captured in the 6 Dec 2026 HAR
+  // and independently verified in the captured Crime2System frontend.
+  // No unverified upgrades or speculative POSTs.
+  async function doPiracy(){
+    const cfg=S.piracy||{};
+    const cadence=Math.max(30,Math.min(600,Number(cfg.checkSeconds)||60))*1000;
+    if(now()-num(st.lastPiracyCheck)<cadence)return false;
+    st.lastPiracyCheck=now();
+    const data=await GET('/crimes2/piracy');
+    if(!data?.config||!data?.resources)return false;
+    const currentNerve=Number(data?.resources?.nerve?.current);
+    if(!Number.isFinite(currentNerve))return false;
+    const keep=Math.max(0,Number(cfg.keepNerve)||0);
+    const files=Array.isArray(data.files)?data.files:[];
+    // Clear spent files for free to free storage (never delete active files).
+    const spent=files.find(f=>f?.status==='spent'&&Number.isSafeInteger(Number(f.id))&&Number(f.id)>0);
+    if(spent){
+      const result=await POST('/crimes2/piracy/purge/'+Number(spent.id));
+      if(result?.success===true){log('Piracy: purged spent file to free storage','good');st.lastPiracyCheck=0;return true;}
+      return false;
+    }
+    if(cfg.sell!==false&&currentNerve>=5+keep){
+      const riskCap=Math.max(1,Math.min(50,Number(cfg.maxRiskPct)||8));
+      const options=[];
+      for(const file of files){
+        const id=Number(file?.id);
+        if(!Number.isSafeInteger(id)||id<=0||file.status!=='seeding'||
+          !(Number(file.freshness_pct)>5))continue;
+        for(const channel of ['street','mbay']){
+          const price=Number(channel==='street'?file.street_value:file.mbay_value);
+          const risk=Number(channel==='street'?file.street_risk:file.mbay_risk);
+          if(!Number.isFinite(price)||price<=0||!Number.isFinite(risk)||
+            risk<0||risk>riskCap)continue;
+          options.push({id,channel,risk,expected:price*(1-risk/100),price});
+        }
+      }
+      options.sort((a,b)=>b.expected-a.expected||a.risk-b.risk);
+      if(options.length){
+        const chosen=options[0];
+        const response=await POST('/crimes2/piracy/sell/'+chosen.id,{channel:chosen.channel});
+        const outcome=response?.result;
+        if(response?.success===true&&outcome?.success===true&&
+          Number.isFinite(Number(outcome.cash_reward))){
+          const cash=Number(outcome.cash_reward);
+          st.stats.cash+=cash;st.lastCharAt=0;st.lastPiracyCheck=0;
+          log('Piracy: '+chosen.channel+' sale gained $'+cash.toLocaleString(),'good');
+          return true;
+        }
+        if(outcome?.seized===true){
+          st.lastPiracyCheck=0;st.lastCharAt=0;
+          log('Piracy: file seized on sale; no repeat until a new server snapshot','warn');
+          return true;
+        }
+        log('Piracy: sale outcome unclear; skipping until next verified scan','warn');
+        return false;
+      }
+    }
+    const downloads=Array.isArray(data.downloads)?data.downloads:[];
+    const max=Math.max(1,Math.min(3,Number(data.config.max_concurrent_downloads)||3));
+    const count=downloads.filter(d=>d?.status==='downloading').length;
+    const free=Number(data?.storage?.free_mb);
+    if(cfg.download!==false&&count<max&&Number.isFinite(free)&&free>=50){
+      const offers=(Array.isArray(data.search_results)?data.search_results:[])
+        .filter(o=>/^pir_[a-z0-9._-]+$/i.test(String(o?.content_key||''))&&
+          Number(o.size_mb)>0&&Number(o.size_mb)<=free&&
+          Number(o.download_nerve)>0&&currentNerve>=Number(o.download_nerve)+keep&&
+          Number(o.base_value)>0&&Number(o.download_seconds)>0)
+        .sort((a,b)=>(Number(b.base_value)/Math.max(1,Number(b.download_seconds)))-
+          (Number(a.base_value)/Math.max(1,Number(a.download_seconds))));
+      if(offers.length){
+        const result=await POST('/crimes2/piracy/download/'+offers[0].content_key);
+        if(result?.success===true&&result?.download?.status==='downloading'){
+          st.lastPiracyCheck=0;
+          log('Piracy: started verified content download; next sale after completion','good');
+          return true;
+        }
+      }
+    }
+    if(cfg.search!==false&&currentNerve>=keep+2&&count<max&&
+      Number.isFinite(free)&&free>=50&&
+      (!Array.isArray(data.search_results)||data.search_results.length===0)){
+      const result=await POST('/crimes2/piracy/search');
+      if(result?.success===true&&Array.isArray(result.results)){
+        st.lastPiracyCheck=0;
+        log('Piracy: found '+result.results.length+' available content offers','info');
+        return true;
+      }
+    }
+    return false;
   }
 
   // ---- Criminal jobs: the game returns can_perform as an OBJECT, not a bool.
@@ -3741,6 +3860,7 @@ async function garageApiSweep() {
     ['trading', doTrade],
     ['workshop', doWorkshop],
     ['jobs', doJobs],
+    ['piracy', doPiracy],
     ['heists', doHeists],
     ['gta', doGta],
     ['crimes', doCrimeGroup],
@@ -3751,14 +3871,14 @@ async function garageApiSweep() {
   // TMN-style module control: one compatible scheduler, no duplicate action loops.
   const MODULE_NAMES = {
     dailies:'Daily rewards', missions:'Mission claims', empire:'Empire collection', mobpass:'MOB Pass', bosses:'Bosses', oc:'Organised crime',
-    smuggling:'Smuggling', garage:'Garage', bullets:'Bullet factory', trading:'Drug trading', workshop:'Workshop', jobs:'Jobs',
+    smuggling:'Smuggling', garage:'Garage', bullets:'Bullet factory', trading:'Drug trading', workshop:'Workshop', jobs:'Jobs', piracy:'Piracy cash',
     heists:'Heists', gta:'GTA', burglary:'Burglary', crimes:'Crimes', gym:'Gym', busting:'Jail busting'
   };
   const BASE_ORDER = MODULE_ORDER.map(([key]) => key);
   // User-defined normal priority for all built-in modes. The selected mode
   // still controls the XP/money objective, but not the preferred activity order.
   // Deadlines and readiness guards can temporarily promote time-sensitive work.
-  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','jobs','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
+  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','jobs','piracy','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
   const USER_PRIORITY_ORDER = ['crimes','gta','heists','jobs','oc','workshop','gym','busting','smuggling','trading','garage','bullets','bosses','empire','mobpass','missions','dailies'];
   const XP_PRIORITY_ORDER = ['crimes','gta','heists','busting','jobs','oc',
     'dailies','missions','mobpass','bosses','gym','empire','workshop',
@@ -5474,7 +5594,7 @@ async function garageApiSweep() {
     } else if (tab === 'modules') {
       const groups=[
         ['Core activities', [['crimes','Crimes (including burglary)','Rotate through pickpocketing, car break-ins, shoplifting and burglary'],['gta','GTA','Steal cars using focus'],['heists','Heists','Spend wit on heists'],['gym','Gym','Train when energy is available'],['jailtime','Jail activities','Train and work while in jail'],['bullets','Auto-buy bullets','Buy the biggest available pack when cash exceeds your threshold; respect factory cooldowns']]],
-        ['Money and items', [['jobs','Jobs','Eligible criminal jobs'],['empire','Empire','Collect earnings'],['workshop','Workshop','Items first, selected drugs if nothing craftable'],['smuggling','Smuggling','Run profitable deliveries'],['garage','Garage','Lock only 60+ cargo cars, preserve smaller smuggling fallback'],['trading','Drug trading','Travel A ↔ B and trade profitable cargo']]],
+        ['Money and items', [['piracy','Piracy','Sell downloaded content for cash; restrict caught risk'],['jobs','Jobs','Eligible criminal jobs'],['empire','Empire','Collect earnings'],['workshop','Workshop','Items first, selected drugs if nothing craftable'],['smuggling','Smuggling','Run profitable deliveries'],['garage','Garage','Lock only 60+ cargo cars, preserve smaller smuggling fallback'],['trading','Drug trading','Travel A ↔ B and trade profitable cargo']]],
         ['Rewards and special', [['dailies','Daily objectives','Claim finished rewards'],['missions','Missions','Claim completed missions'],['mobpass','MOB Pass','Claim earned pass rewards'],['bosses','Bosses','Fight eligible Mob bosses'],['oc','Organised crime','Join and contribute to OCs'],['busting','Jail busting','Help prisoners escape']]],
       ];
       bd.innerHTML=`<div class="simple-title">What should run?</div><div class="hint">Green means enabled. Activities wait for their own resources, cooldowns and eligibility.</div>`+
@@ -5681,6 +5801,14 @@ async function garageApiSweep() {
           </div>
           <div class="tog"><span>Always bust crew members</span><div class="sw" data-b="busting.alwaysCrew"></div></div>
           <div class="mini-note">Jail activities are automatically selected by expected return. No minimum success setting.</div>`),
+        sec('piracy', 'Piracy cash income', `
+          <div class="mini-note">Read your current files and risk from the game. Sell on Street or mBay only within your caught-risk limit. Search and downloads spend nerve, not cash. VPN upgrades and paid restores remain manual.</div>
+          <div class="tog"><span>Sell ready files for cash</span><div class="sw" data-b="piracy.sell"></div></div>
+          <div class="tog"><span>Start eligible new downloads</span><div class="sw" data-b="piracy.download"></div></div>
+          <div class="tog"><span>Search for new offers</span><div class="sw" data-b="piracy.search"></div></div>
+          <label class="f">Maximum caught chance (%)</label><input type="number" min="1" max="50" data-k="piracy.maxRiskPct">
+          <label class="f">Reserve nerve for other crimes</label><input type="number" min="0" data-k="piracy.keepNerve">
+          <label class="f">Scan interval (seconds)</label><input type="number" min="30" max="600" data-k="piracy.checkSeconds">`),
         sec('jobs', 'Criminal jobs', `
           <div class="mini-note">Uses actual job eligibility, missing items and daily attempt limits from the game. Joining a multiplayer job can consume its required items, but the reward is not paid until enough players join.</div>
           <div class="tog"><span>Join eligible multiplayer jobs</span><div class="sw" data-b="jobs.joinMultiplayer"></div></div>
