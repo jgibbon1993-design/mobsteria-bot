@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.56
+// @version      2.3.57
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -4118,20 +4118,33 @@ async function garageApiSweep() {
   const attemptedSolves = new Set();
   let challengeSolving = false;
 
+  // The 6 Dec HAR contains the game's ScriptCheckChallenge React component.
+  // Its legacy grid uses .grid-cols-4/.aspect-square cards and arbitrary
+  // image URLs (not necessarily /storage/temp/<number>/<0..7>.png).
   function challengeDom() {
-    const img = [...document.images].find(i =>
-      /\/storage\/temp\/(?:challenge_|\d+\/[0-7]\.(?:png|webp))|\/canvas\.(?:png|webp)/i.test(i.src) || i.alt === 'Challenge');
-    if (!img || !img.getClientRects().length) return null;
-    const visible = e => !!e.getClientRects().length && !e.closest('#mbx');
-    const nodes = [...document.querySelectorAll('p.text-text-light.bold-text, p, h2, h3, h4')]
-      .filter(visible);
-    const instruction = nodes.map(e => (e.textContent || '').trim().replace(/\s+/g, ' '))
-      .find(t => /^(?:click|select|choose|pick|tap|tick|mark|identify|which|find)\b/i.test(t)) || '';
-    const box = img.closest('.game-container') || img.parentElement?.parentElement?.parentElement || document;
-    const button = [...box.querySelectorAll('button')]
-      .find(b => /verify\s+selections?\s*\(/i.test(b.textContent || ''));
-    const photoButton = photoTiles().length === 8 ? [...document.querySelectorAll('button')].find(b => /verify\s+selections?\s*\(/i.test(b.textContent||'') && !b.closest('#mbx')) : null;
-    return { img, instruction, button: photoButton || button };
+    const tiles=photoTiles();
+    const image=tiles[0]?.img || [...document.images].find(img=>
+      !!img.getClientRects().length && !img.closest('#mbx') && (
+        /\/storage\/temp\/(?:challenge_|\d+\/[0-7]\.(?:png|webp))|\/canvas\.(?:png|webp)/i.test(img.currentSrc||img.src||'') ||
+        /^Challenge$/i.test(String(img.alt||'')) ||
+        (img.closest('.game-container')?.querySelector('.cursor-crosshair') &&
+          img.closest('.cursor-crosshair'))
+      ));
+    if(!image || !image.getClientRects().length)return null;
+    const box=image.closest('.game-container')||image.parentElement?.parentElement?.parentElement||document;
+    const visible=el=>!!el.getClientRects().length && !el.closest('#mbx');
+    const primary=[...box.querySelectorAll('.section-header-inset p.text-text-light, .section-header-inset p.bold-text')]
+      .filter(visible).map(el=>(el.textContent||'').trim().replace(/\s+/g,' ')).find(Boolean);
+    const candidates=[...box.querySelectorAll('p,h2,h3,h4')].filter(visible)
+      .map(el=>(el.textContent||'').trim().replace(/\s+/g,' '));
+    const instruction=primary||candidates.find(t=>
+      /^(?:click|select|choose|pick|tap|tick|mark|identify|which|find)\b/i.test(t))||'';
+    const buttons=[...box.querySelectorAll('button')].filter(visible);
+    const footer=buttons.filter(b=>b.closest('.border-t'));
+    const button=footer.find(b=>/\b(?:verify|submit|confirm|check)\b/i.test(b.textContent||'')) ||
+      buttons.find(b=>/\bverify\b.*(?:selections?|answer|\d)/i.test(b.textContent||'')) ||
+      (footer.length===1?footer[0]:null);
+    return {img:image,instruction,button,kind:tiles.length===8?'photo':image.closest('.cursor-crosshair')?'canvas':'unknown'};
   }
 
   // Experimental photographic category solver; API key is stored locally.
@@ -4145,10 +4158,28 @@ async function garageApiSweep() {
   const photoRetryAfter=new Map();
   const photoRetryCount=new Map();
   function photoTiles(){
-    const candidates=[...document.querySelectorAll('img')].filter(i=>
-      /\/storage\/temp\/\d+\/[0-7]\.(?:png|webp)(?:\?|$)/i.test(i.currentSrc||i.src) && i.getClientRects().length && !i.closest('#mbx'));
+    // New/current React grid: DOM order is the exact order the user sees.
+    // Click the corresponding card; React maps that click to the server's
+    // internal e.position. Never infer e.position from a filename.
+    const grids=[...document.querySelectorAll('.game-container .grid-cols-4')];
+    for(const grid of grids){
+      if(!grid.getClientRects().length||grid.closest('#mbx'))continue;
+      const cards=[...grid.querySelectorAll('.aspect-square')];
+      if(cards.length!==8)continue;
+      const images=cards.map(card=>card.querySelector('img'));
+      if(images.some(img=>!img||!img.getClientRects().length))continue;
+      return images.map((img,index)=>({img,index}));
+    }
+    // Backwards compatibility for the original /storage/temp/{id}/{0-7}
+    // layout outside the newer React grid container.
+    const candidates=[...document.querySelectorAll('img')].filter(img=>
+      /\/storage\/temp\/\d+\/[0-7]\.(?:png|webp)(?:\?|$)/i.test(img.currentSrc||img.src||'') &&
+      img.getClientRects().length && !img.closest('#mbx'));
     if(candidates.length!==8)return [];
-    return candidates.map(i=>({img:i,index:Number((i.currentSrc||i.src).match(/\/([0-7])\.(?:png|webp)(?:\?|$)/)[1])})).sort((a,b)=>a.index-b.index);
+    const found=candidates.map(img=>({
+      img,index:Number((img.currentSrc||img.src).match(/\/([0-7])\.(?:png|webp)(?:\?|$)/)[1])
+    }));
+    return new Set(found.map(x=>x.index)).size===8?found.sort((a,b)=>a.index-b.index):[];
   }
   function photoImageBase64(url){
     return new Promise((resolve,reject)=>GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',timeout:15000,
@@ -4405,6 +4436,7 @@ async function garageApiSweep() {
       submit.click();log('Photo challenge submitted ('+chosen.length+' tiles); awaiting server confirmation','good');
     }catch(e){
       st.challengeRecoveryReason=String(e.message).slice(0,130);
+      solverLastError=st.challengeRecoveryReason;
       if(e.transient && equalPhotoIndices(selectedPhotoIndices(),[])){
         const failures=(photoRetryCount.get(key)||0)+1;
         photoRetryCount.set(key,failures);
@@ -4415,8 +4447,8 @@ async function garageApiSweep() {
       }else{
         log('Photo solver: '+e.message,'warn');
       }
-      renderStatus();
-    }finally{challengeSolving=false;}
+      renderStatus();updateSolverDiagnostics();
+    }finally{challengeSolving=false;updateSolverDiagnostics();}
     return true;
   }
 
@@ -4957,7 +4989,9 @@ async function garageApiSweep() {
       return;
     }
     if (S.running && (!S.scheduler.singleTab || canRunTab()) && !st.challenge) onChallenge();
-    const kind = photoTiles().length === 8 ? 'Photographic question' : (CHALLENGE_TYPES.find(([re]) => re.test(dom.instruction))?.[1] || 'Unknown challenge');
+    const kind = photoTiles().length === 8 ? 'Photographic question' :
+      dom.kind==='canvas'?'Canvas question (eight-photo AI not applicable)':
+      (CHALLENGE_TYPES.find(([re])=>re.test(dom.instruction))?.[1]||'Unknown challenge');
     const info = `${kind}: ${dom.instruction || 'Instruction not found'}`;
     if (S.challengeAssist && info !== lastChallengeInfo) {
       lastChallengeInfo = info;
@@ -4973,6 +5007,7 @@ async function garageApiSweep() {
     void tryAutoSolveChallenge(dom, key);
   }
   setInterval(inspectChallenge, 1500);
+  setInterval(()=>{if(S.panel.tab==='solver')updateSolverDiagnostics();},2500);
 
   async function onChallenge() {
     if (st.challenge) return;
@@ -5010,26 +5045,79 @@ async function garageApiSweep() {
     renderStatus();
   }
 
-  // Firefox-route diagnostic, matching the TMN balance endpoint.
-  // Uses the browser profile's network/proxy route, not Railway.
-  function testOpenAiBrowserRoute(){
+  // Real image transport tests, not misleading GET /models metadata checks.
+  // This tiny 16x16 PNG contains no user/session content or challenge data.
+  const SOLVER_TEST_IMAGE='iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGP89esXAymAiSTVoxpGNQwpDQAnmwMOiaskDgAAAABJRU5ErkJggg==';
+  let solverLastTest='Not tested',solverLastError='';
+  function solverTestNote(message,kind='info'){
+    solverLastTest=String(message).slice(0,220);
+    log('Vision test: '+solverLastTest,kind);
+    updateSolverDiagnostics();
+  }
+  function updateSolverDiagnostics(){
+    const out=root?.querySelector('#mbx-solver-diagnostics');
+    if(!out)return;
+    const tiles=photoTiles(),dom=challengeDom();
+    const state=!S.running?'Bot is stopped':
+      !S.autoSolveChallenges?'Automatic solving is switched OFF':
+      S.scheduler.singleTab&&!canRunTab()?'Another tab owns the bot lease':
+      challengeSolving?'AI request in progress':
+      tiles.length===8?'Eight-photo challenge detected':
+      dom?.kind==='canvas'?'Canvas check detected — eight-photo AI solver does not handle this format':
+      st.challenge&&!dom?'Challenge required, but its image is not visible':
+      dom?'Visible challenge is not an eight-photo grid':'No visible photo challenge';
+    const gemini=Boolean(String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim());
+    const openai=Boolean(String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim());
+    out.textContent='Detection: '+state+'\nGemini key: '+(gemini?'saved':'missing')+
+      ' · OpenAI backup: '+(GM_getValue(OPENAI_ENABLED_STORE,true)!==false?'ON':'OFF')+
+      ' / '+(openai?'key saved':'key missing')+
+      '\nLatest image test: '+solverLastTest+
+      (solverLastError?'\nLast failure: '+solverLastError:'');
+  }
+  function geminiTextFromReply(response){
+    const interaction=response?.interaction||response||{};
+    const steps=Array.isArray(interaction?.steps)?interaction.steps:[];
+    return steps.filter(step=>step?.type==='model_output').flatMap(step=>
+      Array.isArray(step.content)?step.content.filter(c=>c?.type==='text'&&
+        typeof c.text==='string').map(c=>c.text):[]).join('') ||
+      (typeof interaction.output_text==='string'?interaction.output_text:'');
+  }
+  async function testOpenAiBrowserRoute(){
     const key=String(GM_getValue(OPENAI_KEY_STORE,'')||'').trim();
-    if(!key){log('OpenAI vision: set an API key first','warn');return;}
+    if(!key){solverTestNote('OpenAI API key missing','warn');return;}
     const chosen=String(GM_getValue(OPENAI_MODEL_STORE,'gpt-4o-mini')||'gpt-4o-mini');
     const model=OPENAI_MODELS.includes(chosen)?chosen:'gpt-4o-mini';
-    log('Testing OpenAI API key and browser route…','info');
-    openAiVisionRequest(key,'https://api.openai.com/v1/models/'+encodeURIComponent(model),'GET')
-      .then(()=>log('OpenAI connection OK: '+model,'good'))
-      .catch(e=>log('OpenAI connection test: '+e.message,'warn'));
+    solverTestNote('Testing OpenAI image generation route with '+model+'…');
+    try{
+      const reply=await openAiVisionRequest(key,'https://api.openai.com/v1/chat/completions','POST',{
+        model,store:false,max_completion_tokens:120,
+        messages:[{role:'user',content:[
+          {type:'text',text:'Image API connectivity test. Reply with the single word OK.'},
+          {type:'image_url',image_url:{url:'data:image/png;base64,'+SOLVER_TEST_IMAGE}}
+        ]}]
+      });
+      const textReply=reply?.choices?.[0]?.message?.content;
+      if(typeof textReply!=='string'||!textReply.trim())
+        throw new Error('OpenAI returned no image-test response');
+      solverTestNote('OpenAI image request passed ('+model+'). This does not guarantee CAPTCHA accuracy.','good');
+    }catch(err){solverLastError=String(err.message||err).slice(0,140);solverTestNote('OpenAI failed: '+solverLastError,'warn');}
   }
-    function testGeminiBrowserRoute(){
+  async function testGeminiBrowserRoute(){
     const key=String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim();
-    if(!key){log('Gemini: set your API key in Advanced settings first','warn');return;}
-    log('Checking Gemini through Firefox browser-profile route…','info');
-    geminiApiRequest('https://generativelanguage.googleapis.com/v1beta/models/'+GEMINI_MODEL,key)
-      .then(data=>log('Gemini Firefox route OK: '+String(data.name||GEMINI_MODEL),'good'))
-      .catch(error=>log('Gemini route: '+String(error.message||error),'warn'));
+    if(!key){solverTestNote('Gemini API key missing','warn');return;}
+    solverTestNote('Testing Gemini image generation route ('+GEMINI_MODEL+')…');
+    try{
+      const reply=await geminiApiRequest('https://generativelanguage.googleapis.com/v1beta/interactions',key,{
+        model:GEMINI_MODEL,store:false,
+        input:[{type:'text',text:'Image API connectivity test. Reply with the single word OK.'},
+          {type:'image',data:SOLVER_TEST_IMAGE,mime_type:'image/png'}]
+      });
+      if(!geminiTextFromReply(reply).trim())
+        throw new Error('Gemini returned no image-test response');
+      solverTestNote('Gemini image request passed ('+GEMINI_MODEL+'). This does not guarantee CAPTCHA accuracy.','good');
+    }catch(err){solverLastError=String(err.message||err).slice(0,140);solverTestNote('Gemini failed: '+solverLastError,'warn');}
   }
+
   document.addEventListener('click',e=>{
     if(e.target?.closest?.('#mbx-openai-enabled')){
       const next=GM_getValue(OPENAI_ENABLED_STORE,true)===false;
@@ -5575,7 +5663,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.56</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.57</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -5794,6 +5882,9 @@ async function garageApiSweep() {
         cmdLink('Detailed scheduler and priority order','strategy');
     }else if(tab==='solver'){
       html=title('AI solver','Both providers and controls are on this page.')+
+        `<div class="mbx-section"><div class="mbx-st">Live diagnostics</div>
+          <div id="mbx-solver-diagnostics" style="white-space:pre-line;font-size:10px;line-height:1.6;color:#cbddec"></div>
+          <button class="mbx-action" id="mbx-cmd-recheck" type="button">Recheck visible challenge</button></div>`+
         cmdSection('Challenge handling',cmdToggle('autoSolveChallenges','Automatically solve')+
           cmdToggle('challengeAssist','Show challenge information')+
           `<button class="mbx-action" id="mbx-cmd-captcha-reload">Reload visible CAPTCHA</button>`)+
@@ -5866,6 +5957,11 @@ async function garageApiSweep() {
     if(reload)reload.onclick=()=>root.querySelector('#mbx-captcha-refresh')?.click();
     bd.querySelectorAll('[data-cmd-export]').forEach(b=>b.onclick=exportDiagnostics);
     if(tab==='home')renderStatus();
+    if(tab==='solver'){
+      updateSolverDiagnostics();
+      const recheck=bd.querySelector('#mbx-cmd-recheck');
+      if(recheck)recheck.onclick=()=>{inspectChallenge();updateSolverDiagnostics();};
+    }
   }
 
   function renderBody() {
@@ -6430,7 +6526,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.56 loaded — compact command UI, search and accessible controls', 'info');
+    log('Mobsteria v2.3.57 loaded — updated photo-grid detection and vision diagnostics', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
