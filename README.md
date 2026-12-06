@@ -1,37 +1,37 @@
-# Mobsteria Bot — stable Tampermonkey releases
+# Mobsteria Bot — MOB COMMAND
 
-Latest stable: **v2.3.18**.
+**Latest published build: v2.3.54 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
-**v2.3.18:** Bidirectional trading travel between the configured cities (default Silverton ↔ The Docks); may travel without profitable cargo, with fare and cooldown safeguards. Keeps the v2.3.17 garage repair-before-crushing workflow. Offline tested; verify behaviour on a live account before relying on unattended operation.
+## Install / update
 
-## Install or update once
+**[Install the Tampermonkey userscript](https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.user.js)**
 
-Install the script from this direct URL:
-
-https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.user.js
-
-Existing users who installed a downloaded ZIP or a standalone userscript without update URLs must install this hosted build **once** to subscribe to future updates. Confirm Tampermonkey's update/replacement prompt and keep existing settings when offered.
-
-## How automatic updates work
-
-Tampermonkey checks:
-
+Auto-update metadata:
 https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.meta.js
 
-If `@version` is newer, it downloads the complete userscript using `@downloadURL`. The check schedule depends on each user's Tampermonkey settings and browser activity; it is **not instant**.
+If your installed script lacks Tampermonkey update/download URLs, install the raw script once to subscribe to future updates. Tampermonkey checks for updates at browser-configured intervals, not instantly.
 
-## Publishing future versions
+## Current goal — Bullets → Cash → Rank
 
-1. Test the new `Mobsteria_Bot.user.js` privately.
-2. Increase the `@version` in **both** `Mobsteria_Bot.user.js` and `Mobsteria_Bot.meta.js`.
-3. Commit the complete stable userscript and matching metadata to `main`.
-4. Verify that both raw URLs work.
+In **Arsenal** mode, the bot checks bullet purchases and permitted local garage/crusher activity, claims rewards, and builds cash through eligible activities before spending spare resources on XP. The default **$150,000 working-capital reserve** protects money needed for repairs and trading; adjust it in Strategy. Factory purchases compare available two-pack combinations and bonuses, and the garage uses conservative disposal guards.
 
-Do not publish incomplete builds to `main`. Use a separate testing branch for development. Never commit HAR captures, API keys, cookies, session tokens, or individual account data.
+The adaptive ranking fallback uses the locally observed factory price. When cash exceeds the protected reserve plus approximately 200 bullets' purchase value (minimum $250k, or $500k until a price is observed), ordinary crimes/GTA/heists can pursue XP; jobs still value bullet rewards.
 
-## Supported domains
+## Notable changes
 
-- https://mobsteria.com/*
-- https://www.mobsteria.com/*
+- **v2.3.50:** Fixed job reward parsing from the 6 Dec 2026 HAR (min/max cash, bullets and XP), joinable multiplayer lobbies, Arsenal strategy selection, and earlier Empire collection.
+- **v2.3.51:** Configurable working-capital reserve, two-pack bullet purchase optimisation and alternative-factory price alerts.
+- **v2.3.52:** Selective and value-conscious local garage repairs, guarded car sell-versus-crush decisions, no blind repeats after uncertain responses.
+- **v2.3.53:** Optional Pirates / Piracy earning module (captured game endpoints) and owned-Laundrette Dirty Money conversion.
+- **v2.3.54:** Arsenal goal automatically shifts remaining XP-style activities from cash emphasis to rank when enough working capital and bullet-buying budget are available.
+- **v2.3.49:** Gemini remains primary image classification; optional OpenAI Vision whole-grid backup with locally stored API key. API billing is separate from ChatGPT. Ambiguous results remain manual.
 
-The bot's in-game automation and accounts are not managed by GitHub. Only the userscript code is distributed here.
+## Known limits / cautious behavior
+
+Automating gameplay does not guarantee winning, valid CAPTCHA answers, maximum yield, or permission under the site's rules. The new garage sell/crush and piracy flows are irreversible or consume resources and need live verification. The bot does not gamble to generate cash, purchase a $10m factory, or automatically start PvP kills. Achievement-point redemptions, scratch cards and live-event prizes are promising potential bullet sources, but their claim/spend payloads were not verified from the supplied HAR; they are not silently automated.
+
+The HAR contains session information and must **not** be committed or shared publicly. API keys live in local Tampermonkey storage, not this repository. Never commit credentials.
+
+## Development notes
+
+Update `@version` in both `Mobsteria_Bot.user.js` and `Mobsteria_Bot.meta.js` and verify both raw URLs. Preserve existing user settings. Prefer a testing branch before publishing high-risk gameplay changes. A JavaScript syntax check is not a substitute for a live game integration test.
