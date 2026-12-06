@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.49
+// @version      2.3.50
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -946,7 +946,7 @@
     const opWaiting=empire.operations.reduce((n,o)=>n+Math.max(0,num(o.cash_waiting)),0);
     const tills=businesses.businesses.reduce((n,b)=>n+Math.max(0,num(b.till)),0);
     const pending=opWaiting+tills;
-    const threshold=S.empire.collectAtPct;
+    const threshold=S.scheduler.mode==='arsenal'?Math.min(70,Number(S.empire.collectAtPct)||90):S.empire.collectAtPct;
     // Operations and businesses have separate cap clocks. Premium operations
     // can report a 12h window, while others can fill in 8h; business tills
     // expose a per-business cap and typically fill in 12h. Use the GAME'S
@@ -1332,7 +1332,8 @@
        (Array.isArray(c.missing_items)&&c.missing_items.length) ||
        (Array.isArray(c.missing_cars)&&c.missing_cars.length))return false;
     if(j.is_multiplayer===true && !S.jobs.joinMultiplayer)return false;
-    return j.id!=null && !j.waiting_instance;
+    // Other players' active lobbies can be joined; own pending jobs are checked above.
+    return j.id!=null;
   }
   async function doJobs() {
     if(now()-st.lastJobsCheck<3*60000)return false;
@@ -1346,15 +1347,29 @@
     }
     const list=(data.jobs||[]).filter(jobEligible);
     if(!list.length)return false;
-    // Prefer same-day cash/XP reward information when exposed. No invented
-    // item sell value, and only one job submitted per pass.
+    // Actual jobs rewards in the full HAR are {type,min,max}, not amount.
+    const expected=r=>{
+      const lo=Number(r?.min),hi=Number(r?.max);
+      if(Number.isFinite(lo)&&Number.isFinite(hi)&&hi>=lo)return (lo+hi)/2;
+      const v=Number(r?.amount??r?.quantity??r?.value);
+      return Number.isFinite(v)?Math.max(0,v):0;
+    };
     const score=j=>{
       const rewards=Array.isArray(j.rewards)?j.rewards:[];
-      const cash=rewards.filter(r=>/cash|money/i.test(String(r.type||r.name||'')))
-        .reduce((n,r)=>n+Math.max(0,num(r.amount??r.quantity??r.value)),0);
-      const rank=rewards.filter(r=>/xp|exp|rank/i.test(String(r.type||r.name||'')))
-        .reduce((n,r)=>n+Math.max(0,num(r.amount??r.quantity??r.value)),0);
-      return (objective()==='money'?cash:rank)*100 + (j.is_multiplayer?0:1);
+      const total=t=>rewards.filter(x=>String(x.type||'').toLowerCase()===t)
+        .reduce((n,x)=>n+expected(x),0);
+      const cash=total('cash')+total('money');
+      const bullets=total('bullets');
+      const xp=total('exp')+total('xp');
+      const knownPrice=Number(st.localBulletPrice);
+      const bulletUnit=Number.isFinite(knownPrice)&&knownPrice>0?knownPrice:1500;
+      const room=j.waiting_instance;
+      const seated=Number(room?.current_players||0);
+      const required=Math.max(1,Number(room?.required_players||j.required_players||1));
+      const fillBoost=seated>0&&required>1?1+Math.min(.25,seated/required*.25):1;
+      const solo=j.is_multiplayer===true?1:1.1;
+      return (objective()==='money'?cash+bullets*bulletUnit:
+        xp*100+cash*.02+bullets*bulletUnit*.05)*fillBoost*solo;
     };
     list.sort((a,b)=>score(b)-score(a));
     const job=list[0];
@@ -3761,7 +3776,7 @@ async function garageApiSweep() {
     return runOrder;
   }
   function setStrategy(mode) {
-    if (!['balanced','xp','money','progression','custom'].includes(mode)) return;
+    if (!['arsenal','balanced','xp','money','progression','custom'].includes(mode)) return;
     if (mode === 'custom' && (!Array.isArray(S.scheduler.customOrder) || !S.scheduler.customOrder.length)) {
       S.scheduler.customOrder = moduleKeys();
     }
