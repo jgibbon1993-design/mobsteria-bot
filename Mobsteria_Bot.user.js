@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.51
+// @version      2.3.52
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -100,7 +100,7 @@
     smuggling: { minLoad: 20, autoTravelToComplete: true, minExpectedProfit: 1, keepCash: 50000, checkMinutes: 5, allowedDrugs: [...DRUG_LIST] },
     // Garage uses visible game controls only: no guessed garage endpoints.
     // Only auto-lock 60+ base cargo cars. Smaller cars remain available unlocked.
-    garage: { minBaseCapacity: 60, checkMinutes: 45, maxCrushTotalFee: 100000,
+    garage: { minBaseCapacity: 60, checkMinutes: 45, sellForCash:true, maxCrushTotalFee: 100000,
       protect: true, crushLocal: true, repair: true, upgradeCapacity: true, shipAfterCrushToA: true,
       navigateToGarage: true, maxRepairCost: 25000,
       maxCapacityUpgradeCost: 25000, keepCash: 50000 },
@@ -2052,7 +2052,8 @@ async function garageApiSweep() {
     const damage=raw.damage_percentage==null?NaN:Number(raw.damage_percentage);
     const repairCost=raw.repair_cost==null?NaN:Number(raw.repair_cost);
     cars.push({id,cap,city,locked:garageFlag(raw.locked),moving,upgraded:!!upgraded,
-      busy:busy.has(id),listing,damage,repairCost});
+      busy:busy.has(id),listing,damage,repairCost,
+      value:Number(raw.current_value),bulletValue:Number(raw.bullet_value)});
   }
   // Protect every high-capacity car, including those located on a hidden page.
   const lockTarget=S.garage.protect && cars.find(c=>!c.locked && (c.cap>=min||c.upgraded));
@@ -2077,7 +2078,7 @@ async function garageApiSweep() {
   const fallbackSmallCar=S.modules.smuggling&&!hasLargeSmugglingCar
     ? usableLocal.filter(c=>c.cap<min&&c.cap>=smugglingLoad)
         .sort((a,b)=>b.cap-a.cap)[0] : null;
-  // V2.3.17: Repair EVERY damaged garage car before crushing ANY car.
+  // v2.3.52: repair eligible, local, unprotected crusher candidates only.
   // The captured GTA2 game bundle verifies POST /garage/repair with
   // {carIds:[...]} and provides damage_percentage and repair_cost. Check
   // all garage pages, including protected/high-capacity and remote cars.
@@ -2086,7 +2087,21 @@ async function garageApiSweep() {
   if(cars.some(c=>!Number.isFinite(c.damage)||c.damage<0||c.damage>100)){
     garageWarn('Repair-first blocked: garage damage data incomplete; no cars crushed');return false;
   }
-  const damaged=cars.filter(c=>c.damage>0);
+  const localPrice=Number(st.localBulletPrice);
+  const capital=S.scheduler.mode==='arsenal'?
+    Math.max(num(S.garage.keepCash),num(S.bullets.operatingReserve)):
+    num(S.garage.keepCash);
+  // Repair only when the twice-discounted bullet-value estimate beats the
+  // repair cost, and the repair does not consume reserved working capital.
+  const damaged=S.garage.repair && Number.isFinite(localPrice)&&localPrice>0?
+    local.filter(c=>!c.locked&&!c.moving&&!c.busy&&!c.upgraded&&c.cap<min&&
+      c.id!==fallbackSmallCar?.id&&c.damage>0&&c.damage<90&&
+      Number.isFinite(c.repairCost)&&c.repairCost>=0&&
+      c.repairCost<=num(S.garage.maxRepairCost)&&
+      c.repairCost<=Number(st.char?.money)-capital&&
+      Number.isFinite(c.bulletValue)&&c.bulletValue>=1&&
+      (Math.min(25000,Math.floor(c.bulletValue/Math.pow(1-c.damage/100,2)))-
+        c.bulletValue)*localPrice>=c.repairCost*1.4):[];
   if(damaged.length){
     if(!S.garage.repair){
       garageWarn(damaged.length+' damaged cars remain; enable Garage repairs before crushing');return false;
@@ -2098,7 +2113,7 @@ async function garageApiSweep() {
     // Even if other cars are repairable, the crusher waits until ALL are done.
     const available=damaged.filter(c=>!c.moving&&!c.busy);
     const maxPerCar=Number(S.garage.maxRepairCost);
-    const limit=Number(st.char?.money)-num(S.garage.keepCash);
+    const limit=Number(st.char?.money)-capital;
     if(!Number.isFinite(maxPerCar)||maxPerCar<0||!Number.isFinite(limit)){
       garageWarn('Repair-first blocked: repair budget or available cash unknown');return false;
     }
@@ -2145,13 +2160,43 @@ async function garageApiSweep() {
   // A below-threshold car with unknown upgrades or an unavailable/busy
   // smuggling state is not safe to destroy merely to free capacity.
   const selected=local.filter(c=>!c.locked&&!c.moving&&!c.busy&&!c.upgraded&&
+    Number(c.damage)===0&&
     c.id!==fallbackSmallCar?.id && c.cap<min &&
     (!c.listing || c.listing.is_available===true));
+  // Actual captured GTA frontend confirms POST /garage/sell with {carIds}.
+  // A sale is only preferred when its cash plus the crusher fee can buy MORE
+  // bullets than crushing the car directly. Never sell locked, upgraded, busy
+  // or smuggling-reserve cars; require fully-repaired value for comparison.
+  const currentPrice=Number(st.localBulletPrice);
+  const crusherFee=Number(first?.crusher?.price_per_car);
+  if(S.garage.sellForCash!==false && S.scheduler.mode==='arsenal' &&
+     Number.isFinite(currentPrice)&&currentPrice>0&&
+     Number.isFinite(crusherFee)&&crusherFee>0){
+    const sale=selected.filter(c=>Number.isFinite(c.value)&&c.value>0&&
+      Number.isFinite(c.bulletValue)&&c.bulletValue>0&&
+      c.value+crusherFee>1.1*c.bulletValue*currentPrice)
+      .sort((a,b)=>(b.value+crusherFee-b.bulletValue*currentPrice)-
+        (a.value+crusherFee-a.bulletValue*currentPrice)).slice(0,8);
+    if(sale.length){
+      const ids=sale.map(c=>c.id);
+      garageHold('sell',ids.join(','),{phase:'api-pending',ids,at:now()});
+      await POST('/garage/sell',{carIds:ids});
+      const after=await garageApiInventory();
+      const left=new Set(after.rows.map(c=>garageId(c?.id)));
+      if(ids.some(id=>left.has(id))){
+        garageWarn('Car sale result not confirmed; will not resubmit blindly');return false;
+      }
+      st.garageHold=null;GM_setValue(GARAGE_HOLD_KEY,'null');
+      st.lastGarageCheck=0;st.lastCharAt=0;
+      garageWarn('Sold '+ids.length+' low-bullet-return cars to fund more factory bullets');
+      return true;
+    }
+  }
   // HAR 2026-11-18 verifies POST /garage/bulk-ship with
   // {carIds:[...],destinationId:<game_locations.id>}, returning shipped_cars.
   // Ship only after no eligible local cars remain to crush. Never ship busy
   // cars, cars in transit, or cars already at the configured Trading City A.
-  if(selected.length===0 && S.garage.shipAfterCrushToA){
+  if(selected.length===0 && S.garage.shipAfterCrushToA && S.scheduler.mode!=='arsenal'){
     const target=TRADING_CITIES.find(c=>c.id===Number(S.trading.cityA));
     const listed=(first.game_locations||[]).find(c=>
       Number(c?.id)===Number(target?.id)&&
@@ -2205,7 +2250,7 @@ async function garageApiSweep() {
   if(!Number.isInteger(n)||n<=0){
     garageWarn('Scanned '+pages+' pages ('+total+' cars); no safe, affordable local cars to crush');return false;
   }
-  const ids=selected.slice(0,n).map(c=>c.id);
+  const ids=selected.slice().sort((a,b)=>b.bulletValue-a.bulletValue).slice(0,n).map(c=>c.id);
   // The HAR proves the ID-selective endpoint and its queued_cars result.
   // Store the hold BEFORE submitting: no blind retry on network errors.
   garageHold('crush',ids.join(','),{phase:'api-pending',type:'selected',district:home,count:n,at:now()});
@@ -2322,6 +2367,21 @@ async function garageApiSweep() {
   async function doGarage() {
     // Shipping has a persistent request hold. After any error or reload,
     // verify the IDs' locations before resuming, never resubmit blindly.
+    if(st.garageHold?.kind==='sell'&&st.garageHold?.phase==='api-pending'){
+      if(now()-num(st.lastSaleVerifyAt)<120000)return false;
+      st.lastSaleVerifyAt=now();
+      try{
+        const after=await garageApiInventory();
+        const remaining=new Set(after.rows.map(c=>garageId(c?.id)));
+        const ids=Array.isArray(st.garageHold.ids)?st.garageHold.ids:[];
+        if(ids.length&&ids.every(id=>!remaining.has(id))){
+          st.garageHold=null;GM_setValue(GARAGE_HOLD_KEY,'null');
+          st.lastGarageCheck=0;st.lastCharAt=0;
+          garageWarn('Previously uncertain sale verified; no duplicate sale');return true;
+        }
+      }catch(e){garageWarn('Car sale verification error: '+String(e.message||e));}
+      garageWarn('Previous sale outcome unresolved: paused sales until manually reviewed');return false;
+    }
     if(st.garageHold?.kind==='ship'&&st.garageHold?.phase==='api-pending'){
       const hold=st.garageHold;
       if(now()-num(st.lastShipRecheckAt)<120000)return false;
@@ -2391,7 +2451,9 @@ async function garageApiSweep() {
     // The cross-page API scan works even when automatic page navigation is OFF.
     if(!garageTab&&!upgradeTab&&!S.garage.navigateToGarage&&
        !S.garage.protect&&!S.garage.crushLocal)return false;
-    if(now()-st.lastGarageCheck<S.garage.checkMinutes*60000) return false;
+    const cadence=S.scheduler.mode==='arsenal'?
+      Math.min(10,num(S.garage.checkMinutes)||45):num(S.garage.checkMinutes);
+    if(now()-st.lastGarageCheck<cadence*60000) return false;
     st.lastGarageCheck=now();
     if(garageHoldActive()){
       st.lastGarageCheck=0;
@@ -5654,6 +5716,7 @@ async function garageApiSweep() {
           <div class="mini-note">Only acts on confirmed visible Garage rows. Cargo capacity 60+ is protected. Crushing is local to your current district; no travel for crushing. User locks are never removed.</div>
           <div class="tog"><span>Lock high-capacity cars automatically</span><div class="sw" data-b="garage.protect"></div></div>
           <div class="tog"><span>Ship remaining eligible cars to trading City A after crushing</span><div class="sw" data-b="garage.shipAfterCrushToA"></div></div>
+          <div class="tog"><span>Sell low-bullet-value cars when cash buys more bullets</span><div class="sw" data-b="garage.sellForCash"></div></div>
           <div class="tog"><span>Crush unprotected local low-capacity cars</span><div class="sw" data-b="garage.crushLocal"></div></div>
           <div class="tog"><span>Repair all damaged cars before crushing</span><div class="sw" data-b="garage.repair"></div></div>
           <div class="tog"><span>Capacity upgrades on visible Smuggling Upgrades tab</span><div class="sw" data-b="garage.upgradeCapacity"></div></div>
