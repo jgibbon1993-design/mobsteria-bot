@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.53
+// @version      2.3.54
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -1091,7 +1091,19 @@
     return {...store,success_rate:estimate,estimated_heat_odds:true};
   }
   function objective() {
-    if (S.scheduler.mode === 'money' || S.scheduler.mode === 'arsenal') return 'money';
+    if (S.scheduler.mode === 'arsenal') {
+      // Bullets and guaranteed rewards stay first in the module scheduler.
+      // Once we have enough working cash PLUS a meaningful new bullet budget,
+      // regular crimes/GTA/heists switch to XP until purchases run down cash.
+      const cash=Number(st.char?.money);
+      const reserve=Math.max(0,Number(S.bullets?.minCash)||0,
+        Number(S.bullets?.operatingReserve)||0);
+      const factoryPrice=Number(st.localBulletPrice);
+      const bulletBudget=Number.isFinite(factoryPrice)&&factoryPrice>0?
+        Math.max(250000,factoryPrice*200):500000;
+      return Number.isFinite(cash)&&cash>=reserve+bulletBudget?'xp':'money';
+    }
+    if (S.scheduler.mode === 'money') return 'money';
     if (S.scheduler.mode === 'xp' || S.scheduler.mode === 'progression') return 'xp';
     return S.scheduler.customObjective === 'money' ? 'money' : S.scheduler.customObjective === 'xp' ? 'xp' : 'balanced';
   }
@@ -1487,7 +1499,7 @@
       const required=Math.max(1,Number(room?.required_players||j.required_players||1));
       const fillBoost=seated>0&&required>1?1+Math.min(.25,seated/required*.25):1;
       const solo=j.is_multiplayer===true?1:1.1;
-      return (objective()==='money'?cash+bullets*bulletUnit:
+      return ((S.scheduler.mode==='arsenal'||objective()==='money')?cash+bullets*bulletUnit:
         xp*100+cash*.02+bullets*bulletUnit*.05)*fillBoost*solo;
     };
     list.sort((a,b)=>score(b)-score(a));
@@ -6010,7 +6022,9 @@ async function garageApiSweep() {
     if (stateEl) { stateEl.className = 'state ' + cls; stateEl.textContent = text; }
 
     const strategyEl = root.querySelector('#mbx-strategy-state');
-    if (strategyEl) strategyEl.textContent = ({arsenal:'Bullets → Cash → Rank',xp:'XP focus',money:'Money focus',balanced:'Balanced',progression:'Progression',custom:'Custom'}[S.scheduler.mode]||'Balanced');
+    if (strategyEl) strategyEl.textContent = S.scheduler.mode==='arsenal'?
+      'Arsenal: bullets → '+(objective()==='money'?'cash building':'rank building'):
+      ({xp:'XP focus',money:'Money focus',balanced:'Balanced',progression:'Progression',custom:'Custom'}[S.scheduler.mode]||'Balanced');
     const nextEl=root.querySelector('#mbx-next-state');
     const dueAt=S.running?Math.max(now(),Number(st.nextAction||0)):0;
     if(nextEl)nextEl.textContent=S.running?(dueAt>now()?fmt(Math.ceil((dueAt-now())/1000)):'Now'):'Paused';
