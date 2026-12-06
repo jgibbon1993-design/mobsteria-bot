@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.54 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.56 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -16,6 +16,10 @@ If your installed script lacks Tampermonkey update/download URLs, install the ra
 In **Arsenal** mode, the bot checks bullet purchases and permitted local garage/crusher activity, claims rewards, and builds cash through eligible activities before spending spare resources on XP. The default **$150,000 working-capital reserve** protects money needed for repairs and trading; adjust it in Strategy. Factory purchases compare available two-pack combinations and bonuses, and the garage uses conservative disposal guards.
 
 The adaptive ranking fallback uses the locally observed factory price. When cash exceeds the protected reserve plus approximately 200 bullets' purchase value (minimum $250k, or $500k until a price is observed), ordinary crimes/GTA/heists can pursue XP; jobs still value bullet rewards.
+
+## Compact interface (2.3.55–2.3.56)
+
+The old large command-centre dashboard has been replaced with a narrow toolbar. Start/Stop is always visible, with a persistent instant-search field and direct **Home, Bullets, Cash, Rank, Solver, More** tabs. Tasks are grouped by purpose; changes use the existing settings and scheduler. **More** contains the full original advanced settings, diagnostics and logs. Search / selects an existing control by name; Escape clears it. All views were smoke-tested using mocked game state, not a live account. The bot retains its pre-existing gameplay logic.
 
 ## Notable changes
 
