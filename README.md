@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.56 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.58 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -20,6 +20,12 @@ The adaptive ranking fallback uses the locally observed factory price. When cash
 ## Compact interface (2.3.55–2.3.56)
 
 The old large command-centre dashboard has been replaced with a narrow toolbar. Start/Stop is always visible, with a persistent instant-search field and direct **Home, Bullets, Cash, Rank, Solver, More** tabs. Tasks are grouped by purpose; changes use the existing settings and scheduler. **More** contains the full original advanced settings, diagnostics and logs. Search / selects an existing control by name; Escape clears it. All views were smoke-tested using mocked game state, not a live account. The bot retains its pre-existing gameplay logic.
+
+## Solver detection repair (2.3.57–2.3.58)
+
+The script now recognises the current React `ScriptCheckChallenge` eight-photo grid from the December 2026 HAR without depending on a specific image filename. It selects by visible card order, verifies the matching selection styling, and locates the current verification button. Image data is labelled by actual PNG/JPEG/WebP/GIF signature before being sent to an AI provider.
+
+Under **Solver**, live diagnostics distinguish the eight-photo layout from canvas-type challenges (which are not supported by the eight-photo vision classifier), missing API keys, inactive bot, and a competing tab lease. **Test Gemini** and **Test OpenAI** now make an inexpensive, real image request with a 16px test image. This tests the image API route, not classification accuracy. API billing/quotas and successful challenge submission cannot be verified without using the account live. No HAR credentials or image files have been uploaded.
 
 ## Notable changes
 
