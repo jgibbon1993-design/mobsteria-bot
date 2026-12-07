@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.60
+// @version      2.3.61
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -85,7 +85,7 @@
     // Default paired route: A Silverton, B The Docks; saved custom routes remain unchanged.
     bullets: { minCash:0, operatingReserve:150000, checkSeconds:15 },
     trading: { cityA:1, cityB:2, loopTravel:false, minProfitPct: 0, minNetProfit: 1, keepCash: 0, maxRisk: 20, sellCrafted: true, sellInventory: true },
-    travel: {cityA:1,cityB:2,keepCash:0,checkSeconds:12},
+    travel: {cityA:1,cityB:2,keepCash:0,checkSeconds:12,joinFromOtherCity:true},
     // Organised crime: join public OCs (and accept invites) in your preferred roles
     oc: { roles: [4, 2, 3, 5], acceptInvites: true, travel: false, contribute: true,
       // Join a suitable public OC first. If none exists, only prepare/host
@@ -3248,10 +3248,13 @@ async function garageApiSweep() {
     if(!Number.isSafeInteger(here)||here<=0){
       travelNote('Transit location missing; no fare requested','warn');return false;
     }
-    if(!pair.includes(here)){
-      travelNote('Current city '+tradingCityName(here)+' is outside A/B; no third-city travel');return false;
+    if(!pair.includes(here)&&S.travel.joinFromOtherCity===false){
+      travelNote('Outside A/B route; automatic repositioning disabled');
+      return false;
     }
-    const dest=pair.find(id=>id!==here);
+    // If starting elsewhere, first take a single server-approved trip to A.
+    // Subsequent trips alternate A ↔ B normally.
+    const dest=pair.includes(here)?pair.find(id=>id!==here):pair[0];
     const city=(Array.isArray(tr.districts)?tr.districts:[])
       .find(d=>Number(d.id)===dest);
     if(!city||city.is_locked===true){
@@ -4135,7 +4138,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.60',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.61',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5747,7 +5750,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.60</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.61</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -5982,8 +5985,9 @@ async function garageApiSweep() {
             <div class="mbx-field"><label>City B</label>
             <select id="mbx-travel-b">${TRADING_CITIES.map(c=>
               `<option value="${c.id}" ${b===c.id?'selected':''}>${escapeHtml(c.name)}</option>`).join('')}</select></div></div>
-          <div class="mbx-foot">The current city must be A or B. It alternates between them, never taking an unexpected third-city trip.</div>`)+
+          <div class="mbx-foot">Alternates A ↔ B; if already elsewhere, it can travel to A first to join the loop.</div>`)+
         cmdSection('Fare and timing',
+          cmdToggle('travel.joinFromOtherCity','Join the loop from another city','Travel to City A once if starting elsewhere')+
           `<div class="mbx-grid">${cmdField('travel.keepCash','Cash to keep after fare ($)',0,1e9,100)}
             ${cmdField('travel.checkSeconds','Ready check every (s)',10,120,1)}</div>
           <div class="mbx-foot">Travel costs cash and may expose carried contraband to transit inspections. Cooldowns come from the game.</div>`)+
@@ -6656,7 +6660,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.60 loaded — independent A/B travel and compact controls', 'info');
+    log('Mobsteria v2.3.61 loaded — independent A/B travel with optional route joining', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
