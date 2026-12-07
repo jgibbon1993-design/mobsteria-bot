@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.60 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.61 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -32,9 +32,9 @@ Under **Solver**, live diagnostics distinguish the eight-photo layout from canva
 Open the **Travel** tab to switch on automatic metro journeys and choose
 City A, City B, how much cash to keep after the fare, and the readiness check
 interval. Travel works even when both **Drug Trading** and **Supply Lines
-Smuggling** are turned OFF. If the character is already in A or B, the bot
-alternates to the opposite city as soon as the game's real travel cooldown,
-destination lock and funds permit.
+Smuggling** are turned OFF. If the character starts outside A/B, the **Join the loop from another city**
+toggle (ON by default) permits one trip to City A first. It then alternates
+A ↔ B as soon as the game's real cooldown, destination locks and funds permit.
 
 The previous travel loop inside Drug Trading has been removed. That module
 now handles only local drug buying/selling; it may optionally prepare a
@@ -43,7 +43,7 @@ Supply Lines retains its own controls for completing deliveries.
 
 The bot keeps a per-character pending travel record so an uncertain request
 cannot immediately duplicate the fare. It will not interrupt an active OC
-or blindly travel from a city outside the selected A/B pair. Transit
+or take unexpected destinations: only A, B, or the initial join to A are allowed. Transit
 inspections may confiscate contraband and repeated fares can consume cash.
 The script logs *observed* nerve/focus/wit gains after travel without
 inventing an XP or resource reward amount.
