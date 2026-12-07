@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.58
+// @version      2.3.59
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -68,6 +68,7 @@
       jailtime: true,
       mobpass: true,
       trading: true,
+      travel: true,
       oc: false,
     },
     // Resource use is randomized and rotated; no fixed wait-for-resource thresholds.
@@ -84,6 +85,7 @@
     // Default paired route: A Silverton, B The Docks; saved custom routes remain unchanged.
     bullets: { minCash:0, operatingReserve:150000, checkSeconds:15 },
     trading: { cityA:1, cityB:2, loopTravel:false, minProfitPct: 0, minNetProfit: 1, keepCash: 0, maxRisk: 20, sellCrafted: true, sellInventory: true },
+    travel: {cityA:1,cityB:2,keepCash:0,checkSeconds:12},
     // Organised crime: join public OCs (and accept invites) in your preferred roles
     oc: { roles: [4, 2, 3, 5], acceptInvites: true, travel: false, contribute: true,
       // Join a suitable public OC first. If none exists, only prepare/host
@@ -175,7 +177,7 @@
     if (S.scheduler && S.scheduler.mode !== 'custom') S.scheduler.alternateResources = false;
     GM_setValue('mbx_v2316_order_migrated', true);
   }
-  if (!S.scheduler || !['balanced', 'xp', 'money', 'progression', 'custom'].includes(S.scheduler.mode)) {
+  if (!S.scheduler || !['arsenal', 'balanced', 'xp', 'money', 'progression', 'custom'].includes(S.scheduler.mode)) {
     S.scheduler = deepMerge(DEFAULTS.scheduler, S.scheduler || {});
     S.scheduler.mode = 'balanced';
   }
@@ -224,6 +226,13 @@
     S.pacing=deepMerge(DEFAULTS.pacing,S.pacing||{});
     S.smuggling=deepMerge(DEFAULTS.smuggling,S.smuggling||{});
     S.trading=deepMerge(DEFAULTS.trading,S.trading||{});
+    S.travel=deepMerge(DEFAULTS.travel,S.travel||{});
+    for(const key of ['cityA','cityB']){
+      const id=Number(S.travel[key])||0;
+      S.travel[key]=TRADING_CITIES.some(c=>c.id===id)?id:0;
+    }
+    S.travel.keepCash=Math.max(0,Math.floor(Number(S.travel.keepCash)||0));
+    S.travel.checkSeconds=Math.max(10,Math.min(120,Math.floor(Number(S.travel.checkSeconds)||12)));
     S.bullets=deepMerge(DEFAULTS.bullets,S.bullets||{});
     S.bullets.minCash=Math.max(0,Math.floor(Number(S.bullets.minCash)||0));
     for(const k of ['cityA','cityB']){const id=Number(S.trading[k])||0;S.trading[k]=TRADING_CITIES.some(c=>c.id===id)?id:0;}
@@ -313,6 +322,15 @@
     S.running=false;GM_setValue(STORE_KEY,JSON.stringify(S));
     GM_setValue('mbx_v234_crusher_confirm_reviewed',true);
   }
+  // Preserve the user's previously selected A/B pair when upgrading.
+  if(!GM_getValue('mbx_2359_travel_split',false)){
+    const a=Number(S.trading?.cityA),b=Number(S.trading?.cityB);
+    if(TRADING_CITIES.some(c=>c.id===a))S.travel.cityA=a;
+    if(TRADING_CITIES.some(c=>c.id===b))S.travel.cityB=b;
+    S.modules.travel=true;S.trading.loopTravel=false;
+    GM_setValue('mbx_2359_travel_split',true);
+    GM_setValue(STORE_KEY,JSON.stringify(S));
+  }
   // Travel trading is now auto and requires a manually selected pair.
   // Review OC exit policy and paid travel settings once before resuming.
   if(!GM_getValue('mbx_v2313_trade_oc_reviewed',false)){
@@ -400,6 +418,9 @@
     resourceRegenPerMin: {},
     lastTradeCheck: 0,
     tradeTravelReadyAt: 0,
+    travelReadyAt:0,
+    lastTravelCheck:0,
+    travelStatus:'Not checked',
     tradeStatus: 'Checking two-city travel cooldown and optional drug cargo',
     tradePending: null,
     ocExcluded: safeParse(GM_getValue(OC_EXCLUDED_ROLES_KEY,'{}'))||{},
@@ -533,7 +554,7 @@
   // still permits the next eligible module to run immediately.
   const PASSIVE_MIN_CHECK_MS = {
     dailies: 180000, missions: 180000, empire: 180000, mobpass: 300000,
-    bosses: 180000, oc: 90000, smuggling: 180000, garage: 180000, trading: 120000,
+    bosses: 180000, oc: 90000, smuggling: 180000, garage: 180000, trading: 120000, travel:20000,
     workshop: 180000, jobs: 180000, busting: 120000, jailtime: 30000,
   };
   function resourceRecheckMs(key) {
@@ -567,13 +588,11 @@
       const remaining=Number(st.workshopWaitUntil||0)-now();
       return remaining>0?Math.max(30000,Math.min(3600000,remaining+1000)):30000;
     }
-    if(key==='trading'){
-      if(tradePlan()||tradePending()||tradeTravelPending())return 25000;
-      if(tradingPair() && S.trading.loopTravel){
-        const remaining=st.tradeTravelReadyAt-now();
-        return remaining>0?Math.max(10000,Math.min(180000,remaining+1000)):25000;
-      }
+    if(key==='travel'){
+      const remaining=Number(st.travelReadyAt||0)-now();
+      return remaining>0?Math.max(10000,Math.min(600000,remaining+1500)):15000;
     }
+    if(key==='trading'&&(tradePlan()||tradePending()))return 25000;
     if (MODULE_RESOURCE[key]) return resourceRecheckMs(key);
     return PASSIVE_MIN_CHECK_MS[key]||120000;
   }
@@ -3164,7 +3183,7 @@ async function garageApiSweep() {
     renderStatus();
   }
   function tradingPair() {
-    const a=Number(S.trading.cityA), b=Number(S.trading.cityB);
+    const a=Number(S.travel.cityA), b=Number(S.travel.cityB);
     return a>0 && b>0 && a!==b && TRADING_CITIES.some(c=>c.id===a) && TRADING_CITIES.some(c=>c.id===b) ? [a,b] : null;
   }
   function tradingCityName(id) { return TRADING_CITIES.find(c=>c.id===Number(id))?.name||'unknown district'; }
@@ -3201,133 +3220,178 @@ async function garageApiSweep() {
     tradeNote(`${kind==='buy'?'Bought':'Selling'} ${quantity} ${hold.name}; checking market inventory`,'good');
     return true;
   }
+  // Travel has its own module and does NOT depend on trading or smuggling.
+  function travelPair(){
+    const a=Number(S.travel.cityA),b=Number(S.travel.cityB);
+    return a>0&&b>0&&a!==b&&TRADING_CITIES.some(c=>c.id===a)&&
+      TRADING_CITIES.some(c=>c.id===b)?[a,b]:null;
+  }
+  function travelNote(message,level='info'){
+    const line=String(message||'Waiting').slice(0,190);
+    if(st.travelStatus!==line){st.travelStatus=line;log('A/B travel: '+line,level);}
+    renderStatus();
+  }
+  async function doTravel(){
+    if(now()-Number(st.lastTravelCheck||0)<S.travel.checkSeconds*1000)return false;
+    st.lastTravelCheck=now();
+    const pair=travelPair();
+    if(!pair){travelNote('Select two different cities in Travel');return false;}
+    if(S.modules.oc&&['active','planning'].includes(st.ocPhase)){
+      travelNote('Active OC: waiting before changing city');return false;
+    }
+    if(st.smugglePending){travelNote('Supply Lines pending; waiting to avoid interrupting');return false;}
+    if(S.modules.trading&&tradePending()){
+      travelNote('Pending drug market transaction; waiting to reconcile');return false;
+    }
+    const tr=await GET('/transit');
+    const here=Number(tr?.current_location?.id);
+    if(!Number.isSafeInteger(here)||here<=0){
+      travelNote('Transit location missing; no fare requested','warn');return false;
+    }
+    if(!pair.includes(here)){
+      travelNote('Current city '+tradingCityName(here)+' is outside A/B; no third-city travel');return false;
+    }
+    const dest=pair.find(id=>id!==here);
+    const city=(Array.isArray(tr.districts)?tr.districts:[])
+      .find(d=>Number(d.id)===dest);
+    if(!city||city.is_locked===true){
+      travelNote(tradingCityName(dest)+' unavailable or locked');return false;
+    }
+    if(tr.jail?.isInJail||tr.hospital?.isInHospital){
+      travelNote('Travel blocked: jail or hospital');return false;
+    }
+    let hold=tradeTravelPending();
+    if(hold&&Number(hold.to)===here){
+      setTradeTravelPending(null);hold=null;
+      travelNote('Arrived '+tradingCityName(here)+'; next '+tradingCityName(dest),'good');
+    }
+    const seconds=Math.max(0,Number(tr.cooldown?.remaining_seconds)||0);
+    const cooling=tr.cooldown?.is_on_cooldown===true||seconds>0;
+    st.travelReadyAt=cooling?now()+Math.max(10,seconds)*1000:0;
+    if(hold){
+      if(cooling||now()-Number(hold.at||0)<120000){
+        travelNote('Previous fare is settling; no duplicate trip');return false;
+      }
+      // Pending request is old and the server reports travel READY again.
+      setTradeTravelPending(null);
+    }
+    if(cooling){
+      travelNote('Travel cooldown '+Math.ceil(seconds/60)+'m; destination '+tradingCityName(dest));
+      return false;
+    }
+    const fare=Number(city.travel_cost),cash=Number(tr.money);
+    const reserve=Math.max(0,Number(S.travel.keepCash)||0);
+    if(!Number.isFinite(fare)||fare<0||!Number.isFinite(cash)||
+       cash<fare+reserve){
+      travelNote('Not enough available cash for fare + travel reserve','warn');
+      return false;
+    }
+    const before={};
+    for(const key of ['nerve','focus','wit']){
+      const value=Number(st.char?.resources?.[key]?.current);
+      if(Number.isFinite(value))before[key]=value;
+    }
+    setTradeTravelPending({from:here,to:dest,at:now(),fare});
+    let reply;
+    try{reply=await POST('/transit/'+dest);}
+    catch(e){
+      travelNote('Transit result uncertain; recheck destination before retry: '+
+        String(e.message||e).slice(0,90),'warn');return false;
+    }
+    if(reply?.success===false||reply?.error){
+      setTradeTravelPending(null);
+      travelNote('Server rejected travel: '+String(reply.error||reply.message||'unavailable'),'warn');
+      return false;
+    }
+    const cooldown=Number(reply?.cooldown_seconds);
+    st.travelReadyAt=now()+(Number.isFinite(cooldown)&&cooldown>0?cooldown*1000:30000);
+    st.lastTravelCheck=0;st.lastTradeCheck=0;st.lastCharAt=0;
+    let gains='';
+    try{
+      const next=await refreshChar(true);
+      const deltas=['nerve','focus','wit'].map(key=>{
+        const value=Number(next?.resources?.[key]?.current);
+        return Number.isFinite(value)&&Number.isFinite(before[key])&&value>before[key]?
+          '+'+(value-before[key])+' '+key:null;
+      }).filter(Boolean);
+      if(deltas.length)gains='; observed '+deltas.join(', ');
+    }catch{/* Do not invent resource rewards if a refresh fails. */}
+    const confirmed=Number(reply?.new_location?.id)===dest;
+    travelNote((confirmed?'Arrived':'Travel accepted')+' '+tradingCityName(here)+' → '+
+      tradingCityName(dest)+' (fare '+money(fare)+')'+gains,'good');
+    return true;
+  }
+
   async function doTrade() {
-    // Travel is the purpose of this paired-city loop. Profitable drugs are a
-    // bonus, never a prerequisite for travelling between the chosen cities.
+    // Drug trading handles LOCAL sales/purchases. It never posts transit.
     if(now()-st.lastTradeCheck<25000)return false;
     st.lastTradeCheck=now();
     const t=await GET('/drug-trade');
     const here=Number(t?.location?.id);
-    if(!here){tradeNote('Current market district is not verified');return false;}
-    const pair=tradingPair();
-    if(!pair){tradeNote('Choose two different trading cities in Options → Drug trading');return false;}
-    if(!pair.includes(here)){
-      tradeNote(`In ${t.location?.name||'another district'}, outside ${tradingCityName(pair[0])} ↔ ${tradingCityName(pair[1])}; no third-city travel`);
-      return false;
-    }
-    const dest=pair.find(id=>id!==here);
-    let travelHold=tradeTravelPending();
-    if(travelHold && Number(travelHold.to)===here){
-      setTradeTravelPending(null);
-      travelHold=null;
-      st.tradeTravelReadyAt=0;
-      tradeNote(`Arrived in ${tradingCityName(here)}; next leg ${tradingCityName(dest)}`,'good');
-    }
-    // A successful or uncertain POST may leave the old location visible briefly.
-    // Never send a second fare request while the first leg could still be in flight.
-    if(travelHold && now()-Number(travelHold.at||0)<120000){
-      tradeNote(`Checking arrival from ${tradingCityName(travelHold.from)} to ${tradingCityName(travelHold.to)}; no duplicate travel`);
-      return false;
-    }
+    if(!here){tradeNote('Market location not verified');return false;}
     const inventorySettled=reconcileTradeRequest(t);
     const items=currentTradeInventory(t).filter(i=>Number(i.quantity)>0);
     const maxTx=Math.max(1,Number(t.trade_limits?.max_per_transaction)||500);
-    const canTrade=Number(t.trade_limits?.seconds_until_trade||0)<=0 &&
-      !t.jail_status?.is_jailed && !t.hospital?.isInHospital;
-    const tr=await GET('/transit');
-    const city=(tr.districts||[]).find(d=>Number(d.id)===dest);
-    if(!city || city.is_locked){tradeNote(`Selected ${tradingCityName(dest)} is unavailable/locked`);return false;}
-    if(tr.jail?.isInJail || tr.hospital?.isInHospital){tradeNote('Travel blocked by jail or hospital');return false;}
-    const secondsLeft=Math.max(0,Number(tr.cooldown?.remaining_seconds)||0);
-    const cooling=tr.cooldown?.is_on_cooldown===true || secondsLeft>0;
-    st.tradeTravelReadyAt=cooling?now()+Math.max(15,secondsLeft)*1000:0;
-    if(travelHold){
-      if(cooling){tradeNote('Previous travel still under cooldown; not resubmitting fare');return false;}
-      // Two minutes have passed, origin is still confirmed, and the server
-      // now reports no travel cooldown. Only then can a new leg be attempted.
-      setTradeTravelPending(null);
-    }
+    const canTrade=Number(t.trade_limits?.seconds_until_trade||0)<=0&&
+      !t.jail_status?.is_jailed&&!t.hospital?.isInHospital;
+    const pair=tradingPair(),dest=pair?.find(id=>id!==here);
     const plan=tradePlan();
-    const inspectionRisk=Math.max(0,Number(tr.contraband?.inspection_risk)||0);
-    const acceptableRisk=inspectionRisk<=Number(S.trading.maxRisk||0);
-    const validPlan=plan && acceptableRisk && Number(plan.sell_location_id)===dest &&
+    const holdCargo=plan&&Number(plan.sell_location_id)===dest&&
       items.some(i=>Number(i.drug_id)===Number(plan.drug_id));
-    // Inventory can be sold while travel cools down. A newly bought, planned
-    // load for the opposite city is held, not sold back where it was bought.
-    const shouldSell=items.length>0 && S.trading.sellInventory && !validPlan && inventorySettled;
-    if(shouldSell && canTrade){
+    if(items.length&&S.trading.sellInventory&&!holdCargo&&inventorySettled&&canTrade){
       const sale=items.map(inv=>({inv,drug:tradePrice(t,inv.drug_id)}))
-        .filter(x=>x.drug && Number(x.drug.sell_price)>0)
-        .sort((a,b)=>Number(b.drug.sell_price)*Number(b.inv.quantity)-Number(a.drug.sell_price)*Number(a.inv.quantity))[0];
+        .filter(x=>x.drug&&Number(x.drug.sell_price)>0)
+        .sort((a,b)=>Number(b.drug.sell_price)*Number(b.inv.quantity)-
+          Number(a.drug.sell_price)*Number(a.inv.quantity))[0];
       if(sale){
-        if(plan && Number(plan.drug_id)===Number(sale.inv.drug_id))setTradePlan(null);
-        return tradeRequest('sell',sale.drug,Math.min(maxTx,Math.floor(Number(sale.inv.quantity))),t);
+        if(plan&&Number(plan.drug_id)===Number(sale.inv.drug_id))setTradePlan(null);
+        return tradeRequest('sell',sale.drug,
+          Math.min(maxTx,Math.floor(Number(sale.inv.quantity))),t);
       }
     }
-    if(cooling){
-      tradeNote(`Waiting ${Math.ceil(secondsLeft/60)}m for travel: ${tradingCityName(here)} → ${tradingCityName(dest)}`);
-      return false;
-    }
+    if(!S.modules.travel||!pair||!pair.includes(here)||!dest||
+      !inventorySettled||!canTrade||items.length||tradeTravelPending())return false;
+    const tr=await GET('/transit');
+    if(Number(tr?.current_location?.id)!==here||
+       tr.jail?.isInJail||tr.hospital?.isInHospital||
+       tr.cooldown?.is_on_cooldown===true||
+       Number(tr.cooldown?.remaining_seconds)>0)return false;
+    const city=(Array.isArray(tr.districts)?tr.districts:[])
+      .find(c=>Number(c.id)===dest);
+    if(!city||city.is_locked)return false;
     const fare=Number(city.travel_cost);
-    if(!Number.isFinite(fare)||fare<0){tradeNote('Destination fare not verified; not spending blindly','warn');return false;}
-    const reserve=Number(S.trading.keepCash)||0;
-    const moneyAvailable=Number(t.money);
-    if(!Number.isFinite(moneyAvailable) || moneyAvailable<fare+reserve){
-      tradeNote(`Travel to ${tradingCityName(dest)} needs ${money(fare)} fare plus ${money(reserve)} reserve`,'warn');
-      return false;
+    const reserve=Math.max(Number(S.travel.keepCash)||0,
+      Number(S.trading.keepCash)||0);
+    const cash=Number(t.money),risk=Number(tr.contraband?.inspection_risk)||0;
+    if(!Number.isFinite(fare)||fare<0||!Number.isFinite(cash)||
+      cash<fare+reserve||risk>Number(S.trading.maxRisk||0))return false;
+    const room=Math.max(0,Number(t.carry_capacity||0)-Number(t.inventory_weight||0));
+    const budget=cash-reserve-fare;
+    const options=(Array.isArray(t.trade_routes)?t.trade_routes:[])
+      .filter(r=>r.type==='buy_here'&&Number(r.buy_location_id)===here&&
+        Number(r.sell_location_id)===dest&&r.buy_stock_indicator!=='empty'&&
+        Number(r.buy_price)>0&&Number(r.sell_price)>0)
+      .map(r=>{
+        const qty=Math.max(0,Math.min(Math.floor(room),maxTx,
+          Math.floor(budget/Number(r.buy_price))));
+        const gain=qty*(Number(r.sell_price)-Number(r.buy_price));
+        const pct=100*(Number(r.sell_price)-Number(r.buy_price))/Number(r.buy_price);
+        return {...r,qty,gain,pct};
+      }).filter(r=>r.qty>0&&r.gain>=Number(S.trading.minNetProfit||1)&&
+        r.pct>=Number(S.trading.minProfitPct||0))
+      .sort((a,b)=>b.gain-a.gain);
+    const best=options[0];
+    if(!best)return false;
+    setTradePlan({drug_id:Number(best.drug_id),sell_location_id:dest,
+      buy_price:Number(best.buy_price),quantity:best.qty,net:best.gain,at:now()});
+    const bought=await tradeRequest('buy',
+      {id:best.drug_id,name:best.drug_name},best.qty,t);
+    if(bought){
+      tradeNote('Bought '+best.qty+' '+best.drug_name+
+        '; next independent travel leg goes to '+tradingCityName(dest),'good');
+      return true;
     }
-    // Only buy on a travel-ready tick, with space/cash after reserving fare.
-    // As travel happens anyway, the incremental cargo profit need not pay
-    // the fare a second time. Never buy on uncertain inventory data.
-    if(!items.length && inventorySettled && canTrade && acceptableRisk){
-      const freeCash=Math.max(0,moneyAvailable-reserve-fare);
-      const room=Math.max(0,Number(t.carry_capacity||0)-Number(t.inventory_weight||0));
-      const candidates=(Array.isArray(t.trade_routes)?t.trade_routes:[])
-        .filter(r=>r.type==='buy_here' && Number(r.buy_location_id)===here &&
-          Number(r.sell_location_id)===dest && r.buy_stock_indicator!=='empty' &&
-          Number(r.buy_price)>0 && Number(r.sell_price)>0)
-        .map(r=>{
-          const qty=Math.min(Math.floor(room),maxTx,Math.floor(freeCash/Number(r.buy_price)));
-          const gross=qty*(Number(r.sell_price)-Number(r.buy_price));
-          const net=S.trading.loopTravel?gross:gross-fare;
-          const pct=100*(Number(r.sell_price)-Number(r.buy_price))/Number(r.buy_price);
-          return {...r,qty,net,pct};
-        })
-        .filter(r=>r.qty>0 && r.net>=Number(S.trading.minNetProfit||1) &&
-          r.pct>=Number(S.trading.minProfitPct||0))
-        .sort((a,b)=>b.net-a.net);
-      if(candidates.length){
-        const best=candidates[0];
-        setTradePlan({drug_id:Number(best.drug_id),sell_location_id:dest,
-          buy_price:Number(best.buy_price),quantity:best.qty,net:best.net,at:now()});
-        const bought=await tradeRequest('buy',{id:best.drug_id,name:best.drug_name},best.qty,t);
-        if(bought){tradeNote(`Bought ${best.qty} ${best.drug_name} for ${tradingCityName(dest)}; cargo gain ${money(best.net)}`,'good');return true;}
-        setTradePlan(null);
-        // An uncertain purchase cannot be repeated, but it must not stop
-        // the user-requested city loop either.
-      }else if(!S.trading.loopTravel){
-        tradeNote(`No profitable cargo for ${tradingCityName(dest)}; waiting for prices`);
-        return false;
-      }
-    }else if(!S.trading.loopTravel && !validPlan){
-      tradeNote('Trading-only mode: waiting for cargo before travelling');return false;
-    }
-    // No viable drugs, trading cooldown, insufficient stock, or uncertain
-    // market request: still travel when the selected city is reachable.
-    const hold={from:here,to:dest,at:now()};
-    setTradeTravelPending(hold);
-    let reply;
-    try{reply=await POST(`/transit/${dest}`);}
-    catch(e){tradeNote(`Travel response uncertain; checking destination before retry: ${String(e.message||e).slice(0,90)}`,'warn');return false;}
-    if(reply?.success===false || reply?.error){
-      setTradeTravelPending(null);
-      tradeNote(`Travel rejected: ${reply.error||reply.message||'server declined'}`,'warn');return false;
-    }
-    st.lastCharAt=0;
-    st.lastTradeCheck=0;
-    st.tradeTravelReadyAt=now()+30000;
-    tradeNote(`Travelling ${tradingCityName(here)} → ${tradingCityName(dest)}${validPlan?' with a drug load':' (no load needed)'}`,'good');
-    return true;
+    setTradePlan(null);return false;
   }
 
   // ---- Organised crime: join public OCs / accept invites in your preferred roles, contribute, ready up,
@@ -3870,6 +3934,7 @@ async function garageApiSweep() {
     ['bullets', doBullets],
     ['smuggling', doSmuggling],
     ['trading', doTrade],
+    ['travel', doTravel],
     ['workshop', doWorkshop],
     ['jobs', doJobs],
     ['piracy', doPiracy],
@@ -3883,16 +3948,16 @@ async function garageApiSweep() {
   // TMN-style module control: one compatible scheduler, no duplicate action loops.
   const MODULE_NAMES = {
     dailies:'Daily rewards', missions:'Mission claims', empire:'Empire collection', mobpass:'MOB Pass', bosses:'Bosses', oc:'Organised crime',
-    smuggling:'Smuggling', garage:'Garage', bullets:'Bullet factory', trading:'Drug trading', workshop:'Workshop', jobs:'Jobs', piracy:'Piracy cash',
+    smuggling:'Smuggling', garage:'Garage', bullets:'Bullet factory', trading:'Drug trading', travel:'A/B travel', workshop:'Workshop', jobs:'Jobs', piracy:'Piracy cash',
     heists:'Heists', gta:'GTA', burglary:'Burglary', crimes:'Crimes', gym:'Gym', busting:'Jail busting'
   };
   const BASE_ORDER = MODULE_ORDER.map(([key]) => key);
   // User-defined normal priority for all built-in modes. The selected mode
   // still controls the XP/money objective, but not the preferred activity order.
   // Deadlines and readiness guards can temporarily promote time-sensitive work.
-  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','jobs','piracy','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
-  const USER_PRIORITY_ORDER = ['crimes','gta','heists','jobs','oc','workshop','gym','busting','smuggling','trading','garage','bullets','bosses','empire','mobpass','missions','dailies'];
-  const XP_PRIORITY_ORDER = ['crimes','gta','heists','busting','jobs','oc',
+  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','travel','jobs','piracy','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
+  const USER_PRIORITY_ORDER = ['crimes','gta','heists','jobs','oc','travel','workshop','gym','busting','smuggling','trading','garage','bullets','bosses','empire','mobpass','missions','dailies'];
+  const XP_PRIORITY_ORDER = ['travel','crimes','gta','heists','busting','jobs','oc',
     'dailies','missions','mobpass','bosses','gym','empire','workshop',
     'smuggling','trading','bullets','garage'];
   const STRATEGY_ORDER = {
@@ -3954,12 +4019,12 @@ async function garageApiSweep() {
           (xpRush&&['trading','smuggling','garage','bullets','workshop'].includes(key)?600000:120000))
       .sort(([a],[b])=>Number(metric(a).lastCheckAt||0)-Number(metric(b).lastCheckAt||0))[0];
     if(overdue)raise(overdue[0]);
-    const tradingDue=S.modules.trading && at>=metric('trading').nextAllowed &&
-      (tradePlan() || tradePending() || tradeTravelPending() ||
-       (S.trading.loopTravel && tradingPair() &&
-        (!st.tradeTravelReadyAt || st.tradeTravelReadyAt<=at)) ||
-       at-Number(st.lastTradeCheck||0)>=120000);
-    if(tradingDue && (!xpRush||tradePending()||tradeTravelPending()))raise('trading');
+    const travelDue=S.modules.travel&&at>=metric('travel').nextAllowed&&
+      at>=Number(st.travelReadyAt||0);
+    if(travelDue)raise('travel');
+    const tradingDue=S.modules.trading&&at>=metric('trading').nextAllowed&&
+      (tradePlan()||tradePending()||at-Number(st.lastTradeCheck||0)>=120000);
+    if(tradingDue)raise('trading');
     if(S.modules.smuggling && (!xpRush||st.smugglePending) &&
        at-Number(st.lastSmuggleCheck||0)>=Number(S.smuggling.checkMinutes||5)*60000 &&
        at>=metric('smuggling').nextAllowed)raise('smuggling');
