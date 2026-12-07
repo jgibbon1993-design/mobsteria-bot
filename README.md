@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.58 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.60 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -26,6 +26,31 @@ The old large command-centre dashboard has been replaced with a narrow toolbar. 
 The script now recognises the current React `ScriptCheckChallenge` eight-photo grid from the December 2026 HAR without depending on a specific image filename. It selects by visible card order, verifies the matching selection styling, and locates the current verification button. Image data is labelled by actual PNG/JPEG/WebP/GIF signature before being sent to an AI provider.
 
 Under **Solver**, live diagnostics distinguish the eight-photo layout from canvas-type challenges (which are not supported by the eight-photo vision classifier), missing API keys, inactive bot, and a competing tab lease. **Test Gemini** and **Test OpenAI** now make an inexpensive, real image request with a 16px test image. This tests the image API route, not classification accuracy. API billing/quotas and successful challenge submission cannot be verified without using the account live. No HAR credentials or image files have been uploaded.
+
+## Travel A/B — independent module (v2.3.60)
+
+Open the **Travel** tab to switch on automatic metro journeys and choose
+City A, City B, how much cash to keep after the fare, and the readiness check
+interval. Travel works even when both **Drug Trading** and **Supply Lines
+Smuggling** are turned OFF. If the character is already in A or B, the bot
+alternates to the opposite city as soon as the game's real travel cooldown,
+destination lock and funds permit.
+
+The previous travel loop inside Drug Trading has been removed. That module
+now handles only local drug buying/selling; it may optionally prepare a
+profitable cargo before the independent travel module changes district.
+Supply Lines retains its own controls for completing deliveries.
+
+The bot keeps a per-character pending travel record so an uncertain request
+cannot immediately duplicate the fare. It will not interrupt an active OC
+or blindly travel from a city outside the selected A/B pair. Transit
+inspections may confiscate contraband and repeated fares can consume cash.
+The script logs *observed* nerve/focus/wit gains after travel without
+inventing an XP or resource reward amount.
+
+The release passed JavaScript syntax checks and simulated tests for a
+successful journey, cooldown, insufficient funds, locked city and starting
+outside the route. A live account has not yet been tested.
 
 ## Notable changes
 
