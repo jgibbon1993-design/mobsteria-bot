@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.59
+// @version      2.3.60
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -217,7 +217,7 @@
   }
   S.scheduler.idleCadenceSeconds=Math.max(20,Math.min(300,Number(S.scheduler.idleCadenceSeconds)||120));
   if (!GM_getValue('mbx_v230_ui_initialised',false)) { S.panel.tab='home'; S.running=false; GM_setValue(STORE_KEY,JSON.stringify(S)); GM_setValue('mbx_v230_ui_initialised',true); }
-  if (!['home','modules','options','log','strategy','settings','health','advanced'].includes(S.panel.tab))S.panel.tab='home';
+  if (!['home','bullets','cash','rank','travel','solver','more','find','modules','options','log','strategy','settings','health','advanced'].includes(S.panel.tab))S.panel.tab='home';
   function normalizeResearchOptions() {
     S.empire=deepMerge(DEFAULTS.empire,S.empire||{});
     S.jobs=deepMerge(DEFAULTS.jobs,S.jobs||{});
@@ -4135,7 +4135,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3.8-diagnostics', time:new Date().toISOString(), version:'2.3.8',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.60',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5747,7 +5747,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.58</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.60</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6656,7 +6656,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.58 loaded — current challenge images, MIME-safe vision and diagnostics', 'info');
+    log('Mobsteria v2.3.60 loaded — independent A/B travel and compact controls', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
