@@ -5665,7 +5665,7 @@ async function garageApiSweep() {
   #mbx #mbx-find{width:100%;height:32px;background:#192635;border:1px solid #33445a;color:#eef6fb;
     border-radius:6px;padding:0 10px;font:11px system-ui,sans-serif}
   #mbx #mbx-find::placeholder{color:#8ba0b4}
-  #mbx .tabs{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr))!important;
+  #mbx .tabs{display:grid!important;grid-template-columns:repeat(7,minmax(0,1fr))!important;
     gap:2px!important;padding:5px 7px 7px!important;background:#0e141d}
   #mbx .tab{display:grid;place-items:center;min-width:0;min-height:33px!important;padding:4px 1px!important;
     background:transparent!important;border:1px solid transparent!important;border-radius:6px!important;
@@ -5758,6 +5758,7 @@ async function garageApiSweep() {
         <button class="tab" data-tab="bullets">Bullets</button>
         <button class="tab" data-tab="cash">Cash</button>
         <button class="tab" data-tab="rank">Rank</button>
+        <button class="tab" data-tab="travel">Travel</button>
         <button class="tab" data-tab="solver">Solver</button>
         <button class="tab" data-tab="more">More</button></nav>
       <div class="bd" id="mbx-bd"></div>`;
@@ -5833,8 +5834,11 @@ async function garageApiSweep() {
     ['Daily rewards / MOB Pass','bullets','','claim free prizes'],
     ['Piracy, downloading and sales','cash','','risk files sell'],
     ['Empire, Laundrette income','cash','','collect dirty money business'],
-    ['Trading destinations / city pair','options','','travel route'],
-    ['Trading and smuggling','cash','','drug market profit'],
+    ['Travel A/B cities / metro','travel','','xp nerve focus wit cooldown fare'],
+    ['Drug trading / market profits','cash','','drug cargo sell buy prices'],
+    ['Smuggling delivery runs','cash','','supply lines vehicles cargo'],
+    ['Travel cash reserve','travel','','metro fare money keep'],
+    ['Travel cooldown / availability','travel','','next journey wait time'],
     ['Criminal jobs','cash','','multiplayer money bullet rewards'],
     ['Organised crime (OC) roles','settings','oc','invites hosting'],
     ['Crimes and burglary','rank','','nerve xp risk'],
@@ -5910,10 +5914,12 @@ async function garageApiSweep() {
             <button data-cmd-page="bullets">Bullets<small>Factory · crusher</small></button>
             <button data-cmd-page="cash">Cash<small>Piracy · Empire</small></button>
             <button data-cmd-page="rank">Ranking<small>Crimes · GTA</small></button>
+            <button data-cmd-page="travel">A/B travel<small>XP · resource refill</small></button>
             <button data-cmd-page="solver">AI solver<small>Gemini · OpenAI</small></button>
           </div>`+
         cmdSection('Quick switches',cmdModule('bullets','Buy bullets')+
-          cmdModule('garage','Crusher and garage')+cmdModule('piracy','Piracy income'))+
+          cmdModule('garage','Crusher and garage')+cmdModule('piracy','Piracy income')+
+          cmdModule('travel','Travel A/B','Independent of drug trading and smuggling'))+
         `<div class="mbx-foot">Press / to find a control. Drag the header to move this panel.</div>`;
     }else if(tab==='bullets'){
       html=title('Bullets','Factory, crusher, budget and claims in one view.')+
@@ -5941,12 +5947,12 @@ async function garageApiSweep() {
         cmdSection('Profit protection',`<div class="mbx-grid">
           ${cmdField('piracy.maxRiskPct','Piracy max risk (%)',1,50)}
           ${cmdField('trading.minNetProfit','Trade minimum profit ($)',1,1e9,1)}</div>`+
-          cmdToggle('trading.loopTravel','Travel without cargo','Off avoids empty fares')+
           cmdToggle('empire.collectAny','Collect Empire cash early'))+
         `<div class="mbx-actions"><button class="mbx-action" data-cmd-page="options">Trading cities ›</button>
           <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="piracy">Piracy options ›</button>
           <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="drugs">Drugs and smuggling ›</button>
-          <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="jobs">Job limits ›</button></div>`;
+          <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="jobs">Job limits ›</button>
+          <button class="mbx-action" data-cmd-page="travel">Independent A/B travel ›</button></div>`;
     }else if(tab==='rank'){
       html=title('Ranking','Spend spare resources on XP after collecting bullets.')+
         cmdSection('Goal',`<div class="mbx-field"><label>Automation strategy</label><select id="mbx-cmd-strategy">
@@ -5963,7 +5969,27 @@ async function garageApiSweep() {
           ${cmdField('scheduler.focusStartPct','Focus start %',40,100)}
           ${cmdField('scheduler.nerveStopPct','Nerve stop %',0,95)}
           ${cmdField('scheduler.witReserve','OC wit reserve',0,250)}</div>`)+
-        cmdLink('Detailed scheduler and priority order','strategy');
+        cmdLink('Detailed scheduler and priority order','strategy')+
+        cmdLink('Travel for XP and resource restoration','travel');
+    }else if(tab==='travel'){
+      const a=Number(S.travel.cityA),b=Number(S.travel.cityB);
+      html=title('Independent A/B travel','Travels whenever the server permits, without needing any smuggling or drug deal.')+
+        cmdSection('Automatic metro journeys',
+          cmdModule('travel','Auto-travel when ready','Uses the game cooldown, fare and lock status')+
+          `<div class="mbx-grid"><div class="mbx-field"><label>City A</label>
+            <select id="mbx-travel-a">${TRADING_CITIES.map(c=>
+              `<option value="${c.id}" ${a===c.id?'selected':''}>${escapeHtml(c.name)}</option>`).join('')}</select></div>
+            <div class="mbx-field"><label>City B</label>
+            <select id="mbx-travel-b">${TRADING_CITIES.map(c=>
+              `<option value="${c.id}" ${b===c.id?'selected':''}>${escapeHtml(c.name)}</option>`).join('')}</select></div></div>
+          <div class="mbx-foot">The current city must be A or B. It alternates between them, never taking an unexpected third-city trip.</div>`)+
+        cmdSection('Fare and timing',
+          `<div class="mbx-grid">${cmdField('travel.keepCash','Cash to keep after fare ($)',0,1e9,100)}
+            ${cmdField('travel.checkSeconds','Ready check every (s)',10,120,1)}</div>
+          <div class="mbx-foot">Travel costs cash and may expose carried contraband to transit inspections. Cooldowns come from the game.</div>`)+
+        cmdSection('Travel status',
+          `<div class="mbx-muted" id="mbx-travel-state">${escapeHtml(st.travelStatus||'Waiting for first transit check')}</div>`)+
+        `<div class="mbx-foot">Travel can replenish nerve, focus and wit and grant rank XP. The bot logs observed resource gains, not guessed amounts. Active OCs and unresolved paid actions take priority.</div>`;
     }else if(tab==='solver'){
       html=title('AI solver','Both providers and controls are on this page.')+
         `<div class="mbx-section"><div class="mbx-st">Live diagnostics</div>
@@ -5985,9 +6011,10 @@ async function garageApiSweep() {
             <div class="mbx-foot">Backup runs if Gemini fails. OpenAI API billing is separate from ChatGPT.</div>`);
     }else if(tab==='more'){
       html=title('Tools & settings','Direct links to all the original controls.')+
-        cmdSection('Automation',cmdLink('All module switches','modules')+
+        cmdSection('Automation',cmdLink('Travel A/B · XP & resources','travel')+
+          cmdLink('All module switches','modules')+
           cmdLink('Custom priority and timing','strategy')+
-          cmdLink('Trading cities and options','options'))+
+          cmdLink('Drug trading options','options'))+
         cmdSection('Detailed settings',cmdLink('Organised crime / OC roles','settings','oc')+
           cmdLink('Garage, crushing and repairs','settings','garage')+
           cmdLink('Workshop, drugs and smuggling','settings','drugs')+
@@ -6040,6 +6067,24 @@ async function garageApiSweep() {
     const reload=bd.querySelector('#mbx-cmd-captcha-reload');
     if(reload)reload.onclick=()=>root.querySelector('#mbx-captcha-refresh')?.click();
     bd.querySelectorAll('[data-cmd-export]').forEach(b=>b.onclick=exportDiagnostics);
+    for(const [id,key] of [['mbx-travel-a','cityA'],['mbx-travel-b','cityB']]){
+      const select=bd.querySelector('#'+id);
+      if(!select)continue;
+      select.onchange=()=>{
+        const chosen=Number(select.value);
+        const other=Number(S.travel[key==='cityA'?'cityB':'cityA']);
+        if(!TRADING_CITIES.some(c=>c.id===chosen)||chosen===other){
+          select.value=String(S.travel[key]);return;
+        }
+        S.travel[key]=chosen;
+        // Preserve a single shared route for optional market cargo.
+        S.trading[key]=chosen;
+        save();st.travelReadyAt=0;st.lastTravelCheck=0;
+        metric('travel').nextAllowed=0;
+        st.lastTradeCheck=0;metric('trading').nextAllowed=0;
+        st.nextAction=0;renderBody();
+      };
+    }
     if(tab==='home')renderStatus();
     if(tab==='solver'){
       updateSolverDiagnostics();
@@ -6050,7 +6095,7 @@ async function garageApiSweep() {
 
   function renderBody() {
     if (!root) return;
-    if(['home','bullets','cash','rank','solver','more','find'].includes(S.panel.tab)){
+    if(['home','bullets','cash','rank','travel','solver','more','find'].includes(S.panel.tab)){
       renderCommandPage();return;
     }
     root.querySelectorAll('.tab').forEach(t=>t.classList.toggle('act',t.dataset.tab==='more'));
@@ -6109,14 +6154,14 @@ async function garageApiSweep() {
       bd.innerHTML=`<div class="simple-settings"><div class="simple-title">Simple options</div>
         <div class="hint">Set your trading cities here. Advanced controls are available below.</div>
         <div class="mbx-easy-trade">
-          <div class="simple-title">Drug trading — your two cities</div>
-          <label class="settings-toggle"><span>Automatic drug trading between selected cities</span><input type="checkbox" id="mbx-easy-trade-enabled" ${S.modules.trading?'checked':''}></label>
+          <div class="simple-title">Independent A/B travel route</div>
+          <label class="settings-toggle"><span>Drug trading (optional cargo and sales)</span><input type="checkbox" id="mbx-easy-trade-enabled" ${S.modules.trading?'checked':''}></label>
           <div class="row2 mbx-trade-city-row">
             <div><label class="f" for="mbx-easy-city-a">First city</label><select id="mbx-easy-city-a"><option value="0">Choose city...</option>${TRADING_CITIES.map(c=>`<option value="${c.id}" ${S.trading.cityA===c.id?'selected':''}>${c.name}</option>`).join('')}</select></div>
             <div><label class="f" for="mbx-easy-city-b">Second city</label><select id="mbx-easy-city-b"><option value="0">Choose city...</option>${TRADING_CITIES.map(c=>`<option value="${c.id}" ${S.trading.cityB===c.id?'selected':''}>${c.name}</option>`).join('')}</select></div>
           </div>
           <div class="hint" id="mbx-easy-trade-route" role="status" aria-live="polite"></div>
-          <div class="hint">Saved automatically. Continuous travel alternates between these two cities even without profitable cargo, paying each fare if affordable. Turn it off in Advanced for profit-gated trips. This is Drug Market trading, not Supply Lines smuggling.</div>
+          <div class="hint">The A/B route is controlled by the independent Travel module (toggle under Travel). Drug trading only buys and sells cargo; smuggling is separate. Travel may regenerate resources and grant XP, but always costs a fare.</div>
         </div>
         <label class="f" for="mbx-easy-mode">Main objective</label>
         <select id="mbx-easy-mode"><option value="arsenal">Arsenal: bullets, cash, then rank</option><option value="xp">Earn XP and rank up</option><option value="money">Make money</option><option value="balanced">Balance XP and money</option><option value="progression">Unlock new activities</option><option value="custom">My saved priority order</option></select>
@@ -6142,22 +6187,24 @@ async function garageApiSweep() {
       const cityA=bd.querySelector('#mbx-easy-city-a'),cityB=bd.querySelector('#mbx-easy-city-b');
       const routeStatus=bd.querySelector('#mbx-easy-trade-route');
       function updateTradingRouteStatus(warning='') {
-        const a=Number(S.trading.cityA),b=Number(S.trading.cityB);
+        const a=Number(S.travel.cityA),b=Number(S.travel.cityB);
         const pair=a && b && a!==b;
         routeStatus.textContent=warning || (pair
-          ? `${tradingCityName(a)} ↔ ${tradingCityName(b)} · ${S.modules.trading?(S.trading.loopTravel?'Continuous travel enabled':'Profit-gated trading enabled'):'Trading switched off'}`
+          ? `${tradingCityName(a)} ↔ ${tradingCityName(b)} · ${S.modules.travel?'Travel enabled':'Travel switched off'}`
           : 'Choose two different cities to enable the trading loop.');
       }
       [cityA,cityB].forEach((select,index)=>{select.onchange=()=>{
         const next=Number(select.value)||0;
-        const other=index===0?Number(S.trading.cityB):Number(S.trading.cityA);
+        const other=index===0?Number(S.travel.cityB):Number(S.travel.cityA);
         if(next && next===other) {
-          select.value=String(index===0?S.trading.cityA:S.trading.cityB);
+          select.value=String(index===0?S.travel.cityA:S.travel.cityB);
           updateTradingRouteStatus('Choose two different cities — current selection kept.');
           return;
         }
-        if(index===0) S.trading.cityA=next; else S.trading.cityB=next;
-        normalizeResearchOptions();save();
+        if(index===0){S.travel.cityA=next;S.trading.cityA=next;}
+        else{S.travel.cityB=next;S.trading.cityB=next;}
+        normalizeResearchOptions();save();st.lastTravelCheck=0;
+        metric('travel').nextAllowed=0;st.travelReadyAt=0;
         metric('trading').nextAllowed=0;st.lastTradeCheck=0;st.nextAction=0;
         updateTradingRouteStatus();renderStatus();
       };});
@@ -6381,8 +6428,7 @@ async function garageApiSweep() {
           <div class="row2"><div><label class="f">Minimum net profit ($)</label><input type="number" min="0" data-k="smuggling.minExpectedProfit"></div><div><label class="f">Reserve cash ($)</label><input type="number" min="0" data-k="smuggling.keepCash"></div></div>
           <div class="mini-note">Destination and drug change with live prices. The game preview confirms cost, estimated payout, success chance and duration before any paid launch; XP not exposed uses profit/hour as fallback.</div>
           <div class="tog"><span>Travel to finish smuggles</span><div class="sw" data-b="smuggling.autoTravelToComplete"></div></div>
-          <div class="tog"><span>Keep travelling A ↔ B even without profitable drugs</span><div class="sw" data-b="trading.loopTravel"></div></div>
-          <div class="mini-note">With this on, travel alternates between your two selected cities whenever the game permits, even with no drugs, and always pays the fare. Profitable cargo is optional; keep-cash, travel cooldown, locked destinations and jail/hospital still block travel. Switch off for profit-gated travel.</div>
+          <div class="mini-note">A/B travel is configured separately under the Travel tab. Smuggling can still travel to complete Supply Lines missions using its own option above.</div>
           <div class="row2">
             <div><label class="f">Trade min profit %</label><input type="number" data-k="trading.minProfitPct"></div>
             <div><label class="f">Max police risk %</label><input type="number" data-k="trading.maxRisk"></div>
@@ -6392,7 +6438,7 @@ async function garageApiSweep() {
             <div><label class="f">Minimum cargo profit ($)</label><input type="number" min="1" data-k="trading.minNetProfit"></div>
           </div>
           <div class="tog"><span>Sell all held drugs at the current market</span><div class="sw" data-b="trading.sellInventory"></div></div>
-          <div class="mini-note">Crafted, rewarded and manually held drugs are sold locally when the market allows. Planned trading cargo is held for its destination. Continuous travel may lose money on fares when no profitable cargo is available; the keep-cash reserve still applies.</div>`),
+          <div class="mini-note">Drug trading handles local buys and sales; the independent Travel module handles all routine A/B journeys and pays their fares. Supply Lines smuggling remains independent.</div>`),
         sec('oc', 'Organised crime &amp; bosses', `
           <label class="f">Roles to join (tap to toggle, in order)</label>
           <div class="chips" id="mbx-ocroles">${[4, 2, 3, 5].map((r) => `<div class="chip ${S.oc.roles.includes(r) ? 'on' : ''}" data-ocrole="${r}">${{ 4: 'Driver', 2: 'Weapons', 3: 'Explosives', 5: 'Hacker' }[r]}</div>`).join('')}</div>
