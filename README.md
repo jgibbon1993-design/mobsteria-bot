@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.61 (6 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.62 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -25,7 +25,7 @@ The old large command-centre dashboard has been replaced with a narrow toolbar. 
 
 The script now recognises the current React `ScriptCheckChallenge` eight-photo grid from the December 2026 HAR without depending on a specific image filename. It selects by visible card order, verifies the matching selection styling, and locates the current verification button. Image data is labelled by actual PNG/JPEG/WebP/GIF signature before being sent to an AI provider.
 
-Under **Solver**, live diagnostics distinguish the eight-photo layout from canvas-type challenges (which are not supported by the eight-photo vision classifier), missing API keys, inactive bot, and a competing tab lease. **Test Gemini** and **Test OpenAI** now make an inexpensive, real image request with a 16px test image. This tests the image API route, not classification accuracy. API billing/quotas and successful challenge submission cannot be verified without using the account live. No HAR credentials or image files have been uploaded.
+Under **Solver**, live diagnostics distinguish the eight-photo layout from canvas-type challenges (which are not supported by the eight-photo vision classifier), missing API keys, inactive bot, and a competing tab lease. **Test Gemini** and **Test Qwen** now make an inexpensive, real image request with a 16px test image. This tests the image API route, not classification accuracy. API billing/quotas and successful challenge submission cannot be verified without using the account live. No HAR credentials or image files have been uploaded.
 
 ## Travel A/B — independent module (v2.3.60)
 
@@ -54,12 +54,13 @@ outside the route. A live account has not yet been tested.
 
 ## Notable changes
 
+- **v2.3.62:** Replaced the OpenAI Vision backup with Qwen-VL (Alibaba Cloud Model Studio / DashScope, international endpoint, models `qwen3-vl-plus`, `qwen-vl-max`, `qwen-vl-plus`). Gemini remains primary. Previously saved OpenAI key/settings are no longer used; enter a DashScope API key under **Solver**. Not yet tested against a live challenge.
 - **v2.3.50:** Fixed job reward parsing from the 6 Dec 2026 HAR (min/max cash, bullets and XP), joinable multiplayer lobbies, Arsenal strategy selection, and earlier Empire collection.
 - **v2.3.51:** Configurable working-capital reserve, two-pack bullet purchase optimisation and alternative-factory price alerts.
 - **v2.3.52:** Selective and value-conscious local garage repairs, guarded car sell-versus-crush decisions, no blind repeats after uncertain responses.
 - **v2.3.53:** Optional Pirates / Piracy earning module (captured game endpoints) and owned-Laundrette Dirty Money conversion.
 - **v2.3.54:** Arsenal goal automatically shifts remaining XP-style activities from cash emphasis to rank when enough working capital and bullet-buying budget are available.
-- **v2.3.49:** Gemini remains primary image classification; optional OpenAI Vision whole-grid backup with locally stored API key. API billing is separate from ChatGPT. Ambiguous results remain manual.
+- **v2.3.49:** Gemini remains primary image classification; optional whole-grid vision backup (OpenAI until v2.3.61, Qwen from v2.3.62) with locally stored API key. Ambiguous results remain manual.
 
 ## Known limits / cautious behavior
 
