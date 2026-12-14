@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.63
+// @version      2.3.64
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -4138,7 +4138,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.63',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.64',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -4220,8 +4220,8 @@ async function garageApiSweep() {
   const QWEN_KEY_STORE='mbx_qwen_vision_key_local';
   const QWEN_ENABLED_STORE='mbx_qwen_vision_backup_enabled';
   const QWEN_MODEL_STORE='mbx_qwen_vision_model';
-  const QWEN_MODELS=['qwen/qwen3-vl-235b-a22b-instruct','qwen/qwen3-vl-32b-instruct','qwen/qwen2.5-vl-72b-instruct'];
-  const QWEN_DEFAULT_MODEL='qwen/qwen3-vl-235b-a22b-instruct';
+  const QWEN_MODELS=['google/gemma-4-31b-it:free','google/gemma-4-26b-a4b-it:free','qwen/qwen3-vl-32b-instruct','qwen/qwen3-vl-235b-a22b-instruct'];
+  const QWEN_DEFAULT_MODEL='google/gemma-4-31b-it:free';
   const QWEN_URL='https://openrouter.ai/api/v1/chat/completions';
   const GEMINI_MODEL='gemini-3.6-flash';
   const GEMINI_FALLBACK_MODEL='gemini-3.5-flash-lite';
@@ -4283,24 +4283,24 @@ async function garageApiSweep() {
       onload:r=>{
         let data={};
         try{data=JSON.parse(r.responseText||'{}')}catch{
-          return reject(new Error('Qwen HTTP '+r.status+' returned non-JSON response'));
+          return reject(new Error('OpenRouter HTTP '+r.status+' returned non-JSON response'));
         }
         if(r.status<200||r.status>=300){
           const reason=String(data?.error?.message||data?.message||'request rejected')
             .replaceAll(key,'[redacted]').slice(0,160);
-          const err=new Error('Qwen HTTP '+r.status+': '+reason);
+          const err=new Error('OpenRouter HTTP '+r.status+': '+reason);
           err.status=r.status;err.transient=[408,429,500,502,503,504].includes(r.status);
           return reject(err);
         }
         resolve(data);
       },
-      onerror:()=>{const err=new Error('Qwen network error via browser route');err.transient=true;reject(err);},
-      ontimeout:()=>{const err=new Error('Qwen vision timed out');err.transient=true;reject(err);}
+      onerror:()=>{const err=new Error('OpenRouter network error via browser route');err.transient=true;reject(err);},
+      ontimeout:()=>{const err=new Error('OpenRouter vision timed out');err.transient=true;reject(err);}
     }));
   }
-  async function classifyPhotoWithQwen(question,tiles){
+  async function classifyPhotoWithOpenRouter(question,tiles){
     const key=String(GM_getValue(QWEN_KEY_STORE,'')||'').trim();
-    if(!key)throw new Error('Qwen backup API key not configured');
+    if(!key)throw new Error('OpenRouter backup API key not configured');
     if(tiles.length!==8)throw new Error('Not a complete eight-photo puzzle');
     const savedModel=String(GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)||QWEN_DEFAULT_MODEL);
     const model=QWEN_MODELS.includes(savedModel)?savedModel:QWEN_DEFAULT_MODEL;
@@ -4323,18 +4323,18 @@ async function garageApiSweep() {
     };
     const reply=await qwenVisionRequest(key,QWEN_URL,'POST',payload);
     const message=reply?.choices?.[0]?.message;
-    if(typeof message?.content!=='string')throw new Error('Qwen returned no classification text');
+    if(typeof message?.content!=='string')throw new Error('OpenRouter returned no classification text');
     let parsed;try{
       const raw=message.content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
       parsed=JSON.parse(raw);
-    }catch{throw new Error('Qwen returned invalid JSON');}
+    }catch{throw new Error('OpenRouter returned invalid JSON');}
     const selections=parsed?.selections;
     if(!Array.isArray(selections)||selections.length!==8||selections.some(v=>typeof v!=='boolean'))
-      throw new Error('Qwen did not return eight boolean selections');
+      throw new Error('OpenRouter did not return eight boolean selections');
     const chosen=selections.flatMap((v,i)=>v?[tiles[i].index]:[]);
     if(!chosen.length||chosen.length===8)
-      throw new Error('Qwen classification ambiguous (all or no tiles); manual verification required');
-    log('Qwen vision '+model+' classified eight tiles ('+chosen.length+' selected)','good');
+      throw new Error('OpenRouter classification ambiguous (all or no tiles); manual verification required');
+    log('OpenRouter vision '+model+' classified eight tiles ('+chosen.length+' selected)','good');
     return chosen;
   }
     function geminiApiRequest(url,key,payload){
@@ -4496,11 +4496,11 @@ async function garageApiSweep() {
         const enabled=GM_getValue(QWEN_ENABLED_STORE,true)!==false;
         const backupKey=String(GM_getValue(QWEN_KEY_STORE,'')||'').trim();
         if(!enabled||!backupKey)throw geminiError;
-        log('Gemini failed; trying Qwen whole-grid vision backup','warn');
-        try{chosen=await classifyPhotoWithQwen(dom.instruction,tiles);}
+        log('Gemini failed; trying OpenRouter whole-grid vision backup','warn');
+        try{chosen=await classifyPhotoWithOpenRouter(dom.instruction,tiles);}
         catch(qwenError){
           const failure=new Error('Gemini: '+String(geminiError.message||'failed')+
-            ' / Qwen: '+String(qwenError.message||'failed'));
+            ' / OpenRouter: '+String(qwenError.message||'failed'));
           failure.transient=Boolean(geminiError.transient||qwenError.transient);
           throw failure;
         }
@@ -5153,7 +5153,7 @@ async function garageApiSweep() {
     const gemini=Boolean(String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim());
     const qwen=Boolean(String(GM_getValue(QWEN_KEY_STORE,'')||'').trim());
     out.textContent='Detection: '+state+'\nGemini key: '+(gemini?'saved':'missing')+
-      ' · Qwen backup: '+(GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF')+
+      ' · OpenRouter backup: '+(GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF')+
       ' / '+(qwen?'key saved':'key missing')+
       '\nLatest image test: '+solverLastTest+
       (solverLastError?'\nLast failure: '+solverLastError:'');
@@ -5171,10 +5171,10 @@ async function garageApiSweep() {
   }
   async function testQwenBrowserRoute(){
     const key=String(GM_getValue(QWEN_KEY_STORE,'')||'').trim();
-    if(!key){solverTestNote('Qwen API key missing','warn');return;}
+    if(!key){solverTestNote('OpenRouter API key missing','warn');return;}
     const chosen=String(GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)||QWEN_DEFAULT_MODEL);
     const model=QWEN_MODELS.includes(chosen)?chosen:QWEN_DEFAULT_MODEL;
-    solverTestNote('Testing Qwen image generation route with '+model+'…');
+    solverTestNote('Testing OpenRouter image generation route with '+model+'…');
     try{
       const reply=await qwenVisionRequest(key,QWEN_URL,'POST',{
         model,max_tokens:120,
@@ -5185,9 +5185,9 @@ async function garageApiSweep() {
       });
       const textReply=reply?.choices?.[0]?.message?.content;
       if(typeof textReply!=='string'||!textReply.trim())
-        throw new Error('Qwen returned no image-test response');
-      solverTestNote('Qwen image request passed ('+model+'). This does not guarantee CAPTCHA accuracy.','good');
-    }catch(err){solverLastError=String(err.message||err).slice(0,140);solverTestNote('Qwen failed: '+solverLastError,'warn');}
+        throw new Error('OpenRouter returned no image-test response');
+      solverTestNote('OpenRouter image request passed ('+model+'). This does not guarantee CAPTCHA accuracy.','good');
+    }catch(err){solverLastError=String(err.message||err).slice(0,140);solverTestNote('OpenRouter failed: '+solverLastError,'warn');}
   }
   async function testGeminiBrowserRoute(){
     const key=String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim();
@@ -5209,14 +5209,14 @@ async function garageApiSweep() {
     if(e.target?.closest?.('#mbx-qwen-enabled')){
       const next=GM_getValue(QWEN_ENABLED_STORE,true)===false;
       GM_setValue(QWEN_ENABLED_STORE,next);attemptedSolves.clear();
-      log('Qwen vision backup '+(next?'ON':'OFF'),'info');
+      log('OpenRouter vision backup '+(next?'ON':'OFF'),'info');
       renderBody();if(next)inspectChallenge();return;
     }
     if(e.target?.closest?.('#mbx-set-qwen-key')){
       const hasKey=Boolean(String(GM_getValue(QWEN_KEY_STORE,'')||'').trim());
       const message=hasKey?
-        'Qwen API key is saved. Enter a new key, CLEAR to remove, or Cancel to keep it.':
-        'Enter Qwen API key for the vision backup (OpenRouter, openrouter.ai/keys):';
+        'OpenRouter API key is saved. Enter a new key, CLEAR to remove, or Cancel to keep it.':
+        'Enter OpenRouter API key for the vision backup (OpenRouter, openrouter.ai/keys):';
       const entered=window.prompt(message,'');
       if(entered===null)return;
       const value=entered.trim();
@@ -5224,7 +5224,7 @@ async function garageApiSweep() {
       else if(value)GM_setValue(QWEN_KEY_STORE,value);
       else return;
       attemptedSolves.clear();
-      log(value.toUpperCase()==='CLEAR'?'Qwen key cleared':'Qwen key saved locally in Tampermonkey','info');
+      log(value.toUpperCase()==='CLEAR'?'OpenRouter key cleared':'OpenRouter key saved locally in Tampermonkey','info');
       renderBody();if(value.toUpperCase()!=='CLEAR')inspectChallenge();return;
     }
     if(e.target?.closest?.('#mbx-test-qwen-route')){testQwenBrowserRoute();return;}
@@ -5243,7 +5243,7 @@ async function garageApiSweep() {
     if(!QWEN_MODELS.includes(e.target.value))return;
     GM_setValue(QWEN_MODEL_STORE,e.target.value);
     attemptedSolves.clear();
-    log('Qwen backup model: '+e.target.value,'info');
+    log('OpenRouter backup model: '+e.target.value,'info');
   });
 
     /* =========================================================
@@ -5750,7 +5750,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.63</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.64</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -5849,7 +5849,7 @@ async function garageApiSweep() {
     ['Gym, bosses and busting','rank','','energy jail'],
     ['Resource thresholds / priority','strategy','','nerve focus wit burst'],
     ['Gemini AI key and connection','solver','','captcha solver'],
-    ['Qwen vision backup','solver','','api key qwen openrouter model captcha'],
+    ['OpenRouter vision backup','solver','','api key qwen openrouter model captcha'],
     ['Challenge reload','solver','','captcha refresh'],
     ['All module switches','modules','','activities on off'],
     ['Garage safety and fees','settings','garage','protected capacity'],
@@ -5918,7 +5918,7 @@ async function garageApiSweep() {
             <button data-cmd-page="cash">Cash<small>Piracy · Empire</small></button>
             <button data-cmd-page="rank">Ranking<small>Crimes · GTA</small></button>
             <button data-cmd-page="travel">A/B travel<small>XP · resource refill</small></button>
-            <button data-cmd-page="solver">AI solver<small>Gemini · Qwen</small></button>
+            <button data-cmd-page="solver">AI solver<small>Gemini · OpenRouter</small></button>
           </div>`+
         cmdSection('Quick switches',cmdModule('bullets','Buy bullets')+
           cmdModule('garage','Crusher and garage')+cmdModule('piracy','Piracy income')+
@@ -6005,14 +6005,14 @@ async function garageApiSweep() {
         cmdSection('Gemini (primary)',`<div class="mbx-actions">
             <button class="mbx-action" id="mbx-set-gemini-key">Set Gemini key</button>
             <button class="mbx-action" id="mbx-test-gemini-route">Test Gemini</button></div>`)+
-        cmdSection('Qwen (backup)',`<div class="mbx-actions">
+        cmdSection('OpenRouter (backup)',`<div class="mbx-actions">
             <button class="mbx-action" id="mbx-qwen-enabled">Backup ${GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
             <button class="mbx-action" id="mbx-set-qwen-key">${GM_getValue(QWEN_KEY_STORE,'')?'Change API key':'Set API key'}</button></div>
             <div class="mbx-grid"><div class="mbx-field"><label>Vision model</label>
               <select id="mbx-qwen-model">${QWEN_MODELS.map(m=>
                 `<option value="${m}" ${GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)===m?'selected':''}>${m}</option>`).join('')}</select></div>
-              <div class="mbx-field"><label>Connection</label><button class="mbx-action" id="mbx-test-qwen-route">Test Qwen</button></div></div>
-            <div class="mbx-foot">Backup runs if Gemini fails. Qwen runs through OpenRouter and is billed from your OpenRouter credit.</div>`);
+              <div class="mbx-field"><label>Connection</label><button class="mbx-action" id="mbx-test-qwen-route">Test OpenRouter</button></div></div>
+            <div class="mbx-foot">Backup runs if Gemini fails. Default models are free on OpenRouter (limited to 50 requests/day, or 1,000/day after buying $10 credit once). Models without :free use your credit.</div>`);
     }else if(tab==='more'){
       html=title('Tools & settings','Direct links to all the original controls.')+
         cmdSection('Automation',cmdLink('Travel A/B · XP & resources','travel')+
@@ -6461,17 +6461,17 @@ async function garageApiSweep() {
           <div class="tog"><span>Close achievement &amp; level-up pop-ups</span><div class="sw" data-b="closePopups"></div></div>
           <div class="tog"><span>Detect and describe challenges</span><div class="sw" data-b="challengeAssist"></div></div>
           <div class="tog"><span>Auto-solve supported CAPTCHAs (local)</span><div class="sw" data-b="autoSolveChallenges"></div></div>
-          <div class="hint">Gemini analyses the full eight-image question first. If it fails, Qwen vision can assess the same entire puzzle. Uncertain outcomes stay manual.</div>
+          <div class="hint">Gemini analyses the full eight-image question first. If it fails, OpenRouter vision can assess the same entire puzzle. Uncertain outcomes stay manual.</div>
           <div class="section-head">Primary · Google Gemini</div>
           <button type="button" class="soft-btn" id="mbx-set-gemini-key">Set Gemini Vision key</button>
           <button type="button" class="soft-btn" id="mbx-test-gemini-route">Test Gemini connection</button>
-          <div class="section-head">Backup · Qwen Vision</div>
-          <button type="button" class="soft-btn" id="mbx-qwen-enabled">Qwen backup: ${GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
-          <button type="button" class="soft-btn" id="mbx-set-qwen-key">Set Qwen API key ${GM_getValue(QWEN_KEY_STORE,'')?'(saved)':'(not set)'}</button>
-          <label class="f" for="mbx-qwen-model">Qwen model</label>
+          <div class="section-head">Backup · OpenRouter Vision</div>
+          <button type="button" class="soft-btn" id="mbx-qwen-enabled">OpenRouter backup: ${GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
+          <button type="button" class="soft-btn" id="mbx-set-qwen-key">Set OpenRouter API key ${GM_getValue(QWEN_KEY_STORE,'')?'(saved)':'(not set)'}</button>
+          <label class="f" for="mbx-qwen-model">OpenRouter model</label>
           <select id="mbx-qwen-model">${QWEN_MODELS.map(m=>`<option value="${m}" ${GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)===m?'selected':''}>${m}</option>`).join('')}</select>
-          <button type="button" class="soft-btn" id="mbx-test-qwen-route">Test Qwen connection</button>
-          <div class="hint">Qwen runs through OpenRouter and is billed from your OpenRouter credit. Its key is held in local Tampermonkey settings and used only for Qwen API requests.</div>
+          <button type="button" class="soft-btn" id="mbx-test-qwen-route">Test OpenRouter connection</button>
+          <div class="hint">Default models are free on OpenRouter (limited to 50 requests/day, or 1,000/day after buying $10 credit once). Models without :free use your credit. Its key is held in local Tampermonkey settings and used only for OpenRouter API requests.</div>
           <div class="row2">
             <div><label class="f">Refresh if stuck (min)</label><input type="number" min="0" data-k="stuckReloadMins"></div>
             <div><label class="f">Refresh every (min)</label><input type="number" min="0" data-k="autoReloadMins"></div>
@@ -6660,7 +6660,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.63 loaded — independent A/B travel with optional route joining', 'info');
+    log('Mobsteria v2.3.64 loaded — independent A/B travel with optional route joining', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');

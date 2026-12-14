@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.63 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.64 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -54,6 +54,7 @@ outside the route. A live account has not yet been tested.
 
 ## Notable changes
 
+- **v2.3.64:** Backup vision solver now defaults to free OpenRouter models (`google/gemma-4-31b-it:free`, `google/gemma-4-26b-a4b-it:free`); paid Qwen-VL models remain selectable. Free tier: 50 requests/day, or 1,000/day after buying $10 credit once. Create a key at openrouter.ai/keys. Not yet tested live.
 - **v2.3.63:** Qwen-VL backup now runs through OpenRouter (no phone verification needed; create a key at openrouter.ai/keys). Models: `qwen/qwen3-vl-235b-a22b-instruct`, `qwen/qwen3-vl-32b-instruct`, `qwen/qwen2.5-vl-72b-instruct`.
 - **v2.3.62:** Replaced the OpenAI Vision backup with Qwen-VL. Gemini remains primary. Previously saved OpenAI key/settings are no longer used. Not yet tested against a live challenge.
 - **v2.3.50:** Fixed job reward parsing from the 6 Dec 2026 HAR (min/max cash, bullets and XP), joinable multiplayer lobbies, Arsenal strategy selection, and earlier Empire collection.
