@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.64
+// @version      2.3.65
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -4138,7 +4138,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.64',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.65',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -4318,10 +4318,22 @@ async function garageApiSweep() {
         url:'data:'+images[i].mimeType+';base64,'+images[i].data
       }});
     }
-    const payload={model,max_tokens:250,temperature:0,
-      messages:[{role:'user',content}]
-    };
-    const reply=await qwenVisionRequest(key,QWEN_URL,'POST',payload);
+    // Free models share busy pools and often return 429/5xx. Try the chosen model,
+    // then the other free models, before giving up. A paid model is never mixed in.
+    const candidates=[model,...(model.endsWith(':free')?QWEN_MODELS.filter(m=>m!==model&&m.endsWith(':free')):[])];
+    let reply=null,usedModel=model,lastErr=null;
+    for(const candidate of candidates){
+      try{
+        reply=await qwenVisionRequest(key,QWEN_URL,'POST',{model:candidate,max_tokens:250,temperature:0,
+          messages:[{role:'user',content}]});
+        usedModel=candidate;lastErr=null;break;
+      }catch(err){
+        lastErr=err;
+        if(!err.transient)throw err;
+        log('OpenRouter '+candidate+' unavailable ('+String(err.message).slice(0,90)+'); trying next free model','warn');
+      }
+    }
+    if(!reply)throw lastErr||new Error('OpenRouter returned no reply');
     const message=reply?.choices?.[0]?.message;
     if(typeof message?.content!=='string')throw new Error('OpenRouter returned no classification text');
     let parsed;try{
@@ -4334,7 +4346,7 @@ async function garageApiSweep() {
     const chosen=selections.flatMap((v,i)=>v?[tiles[i].index]:[]);
     if(!chosen.length||chosen.length===8)
       throw new Error('OpenRouter classification ambiguous (all or no tiles); manual verification required');
-    log('OpenRouter vision '+model+' classified eight tiles ('+chosen.length+' selected)','good');
+    log('OpenRouter vision '+usedModel+' classified eight tiles ('+chosen.length+' selected)','good');
     return chosen;
   }
     function geminiApiRequest(url,key,payload){
@@ -5750,7 +5762,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.64</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.65</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6660,7 +6672,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.64 loaded — independent A/B travel with optional route joining', 'info');
+    log('Mobsteria v2.3.65 loaded — independent A/B travel with optional route joining', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
