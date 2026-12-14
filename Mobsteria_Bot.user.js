@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.71
+// @version      2.3.72
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -1246,9 +1246,9 @@
     return 'XP/cash estimate (reward metadata incomplete)';
   }
 
-  // Four-way fair rotation over real crime attempts. No fixed success-percent
+  // Five-way fair rotation over real crime attempts. No fixed success-percent
   // threshold, and XP / cash scoring still chooses the best target WITHIN a type.
-  const CRIME_CYCLE=['pickpocket','car','shoplifting','burglary'];
+  const CRIME_CYCLE=['pickpocket','car','shoplifting','burglary','piracy'];
   function crimeEnabled(kind){
     if(!S.modules.crimes)return false;
     switch(kind){
@@ -1256,6 +1256,7 @@
       case 'car':return S.crimes.breakins!==false;
       case 'shoplifting':return S.crimes.shoplifting!==false;
       case 'burglary':return S.modules.burglary===true;
+      case 'piracy':return S.modules.piracy===true;
       default:return false;
     }
   }
@@ -1281,7 +1282,7 @@
     const start=Math.max(0,kinds.indexOf(wanted));
     for(let i=0;i<kinds.length;i++){
       const kind=kinds[(start+i)%kinds.length];
-      if(kind==='burglary')continue;
+      if(kind==='burglary'||kind==='piracy')continue;
       const choice=ranked.find(c=>c.kind===kind);
       if(choice)return choice;
     }
@@ -1584,19 +1585,20 @@
   // and independently verified in the captured Crime2System frontend.
   // No unverified upgrades or speculative POSTs.
   async function doPiracy(){
+    if(!crimeEnabled('piracy')||!resourceTrigger('nerve',1))return false;
     const cfg=S.piracy||{};
     const cadence=Math.max(30,Math.min(600,Number(cfg.checkSeconds)||60))*1000;
     if(now()-num(st.lastPiracyCheck)<cadence)return false;
     st.lastPiracyCheck=now();
     const data=await GET('/crimes2/piracy');
-    if(!data?.config||!data?.resources)return false;
+    if(!crimeEnabled('piracy')||!data?.config||!data?.resources)return false;
     const currentNerve=Number(data?.resources?.nerve?.current);
     if(!Number.isFinite(currentNerve))return false;
-    const keep=Math.max(0,Number(cfg.keepNerve)||0);
+    const keep=Math.max(0,Number(cfg.keepNerve)||0,num(S.crimes.keepNerve),resourceFloor('nerve'));
     const files=Array.isArray(data.files)?data.files:[];
     // Clear spent files for free to free storage (never delete active files).
     const spent=files.find(f=>f?.status==='spent'&&Number.isSafeInteger(Number(f.id))&&Number(f.id)>0);
-    if(spent){
+    if(spent&&crimeEnabled('piracy')){
       const result=await POST('/crimes2/piracy/purge/'+Number(spent.id));
       if(result?.success===true){log('Piracy: purged spent file to free storage','good');st.lastPiracyCheck=0;return true;}
       return false;
@@ -1617,7 +1619,7 @@
         }
       }
       options.sort((a,b)=>b.expected-a.expected||a.risk-b.risk);
-      if(options.length){
+      if(options.length&&crimeEnabled('piracy')){
         const chosen=options[0];
         const response=await POST('/crimes2/piracy/sell/'+chosen.id,{channel:chosen.channel});
         const outcome=response?.result;
@@ -1649,7 +1651,7 @@
           Number(o.base_value)>0&&Number(o.download_seconds)>0)
         .sort((a,b)=>(Number(b.base_value)/Math.max(1,Number(b.download_seconds)))-
           (Number(a.base_value)/Math.max(1,Number(a.download_seconds))));
-      if(offers.length){
+      if(offers.length&&crimeEnabled('piracy')){
         const result=await POST('/crimes2/piracy/download/'+offers[0].content_key);
         if(result?.success===true&&result?.download?.status==='downloading'){
           st.lastPiracyCheck=0;
@@ -1658,7 +1660,7 @@
         }
       }
     }
-    if(cfg.search!==false&&currentNerve>=keep+2&&count<max&&
+    if(crimeEnabled('piracy')&&cfg.search!==false&&currentNerve>=keep+2&&count<max&&
       Number.isFinite(free)&&free>=50&&
       (!Array.isArray(data.search_results)||data.search_results.length===0)){
       const result=await POST('/crimes2/piracy/search');
@@ -4043,19 +4045,32 @@ async function garageApiSweep() {
     return false;
   }
 
-  // Burglary shares the Crimes slot. Execute one verified crime action per
+  // Piracy and burglary share the Crimes slot. Execute one verified crime action per
   // scheduler turn; the earlier five-action inner loop could monopolise the
   // only scheduler and prevent focus/wit/nerve fairness.
   async function doCrimeGroup() {
     if(!anyCrimeEnabled())return false;
-    if(S.scheduler.mode==='xp'){
-      if(await doCrimes())return true;
-      return crimeEnabled('burglary')?doBurglary():false;
-    }
-    const burglaryFirst=crimeEnabled('burglary')&&S.crimes.mixEnabled&&preferredCrimeType()==='burglary';
+    const preferred=preferredCrimeType();
+    const xp=S.scheduler.mode==='xp';
+    const piracyEnabled=crimeEnabled('piracy');
+    // Piracy has a multi-step reward cycle, not directly comparable instant
+    // XP estimates. Give it a periodic turn in XP mode, and a normal turn
+    // in rotation mode. If other crimes are unavailable it can run alone.
+    const piracyDue=piracyEnabled&&(
+      (S.crimes.mixEnabled&&preferred==='piracy')||
+      now()-num(st.lastPiracyTurnAt)>=Math.max(30,num(S.piracy.checkSeconds)||60)*1000);
+    const tryPiracy=async()=>{
+      if(!crimeEnabled('piracy'))return false;
+      st.lastPiracyTurnAt=now();
+      if(!await doPiracy())return false;
+      recordCrimeTurn('piracy');return true;
+    };
+    if(piracyDue&&await tryPiracy())return true;
+    const burglaryFirst=!xp&&crimeEnabled('burglary')&&S.crimes.mixEnabled&&preferred==='burglary';
     if(burglaryFirst&&await doBurglary())return true;
     if(await doCrimes())return true;
-    return !burglaryFirst&&crimeEnabled('burglary')?doBurglary():false;
+    if(!burglaryFirst&&crimeEnabled('burglary')&&await doBurglary())return true;
+    return !piracyDue&&piracyEnabled?tryPiracy():false;
   }
 
   const MODULE_ORDER = [
@@ -4072,7 +4087,6 @@ async function garageApiSweep() {
     ['travel', doTravel],
     ['workshop', doWorkshop],
     ['jobs', doJobs],
-    ['piracy', doPiracy],
     ['heists', doHeists],
     ['gta', doGta],
     ['crimes', doCrimeGroup],
@@ -4083,14 +4097,14 @@ async function garageApiSweep() {
   // TMN-style module control: one compatible scheduler, no duplicate action loops.
   const MODULE_NAMES = {
     dailies:'Daily rewards', missions:'Mission claims', empire:'Empire collection', mobpass:'MOB Pass', bosses:'Bosses', oc:'Organised crime',
-    smuggling:'Smuggling', garage:'Garage', bullets:'Bullet factory', trading:'Drug trading', travel:'A/B travel', workshop:'Workshop', jobs:'Jobs', piracy:'Piracy cash',
+    smuggling:'Smuggling', garage:'Garage', bullets:'Bullet factory', trading:'Drug trading', travel:'A/B travel', workshop:'Workshop', jobs:'Jobs',
     heists:'Heists', gta:'GTA', burglary:'Burglary', crimes:'Crimes', gym:'Gym', busting:'Jail busting'
   };
   const BASE_ORDER = MODULE_ORDER.map(([key]) => key);
   // User-defined normal priority for all built-in modes. The selected mode
   // still controls the XP/money objective, but not the preferred activity order.
   // Deadlines and readiness guards can temporarily promote time-sensitive work.
-  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','travel','jobs','piracy','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
+  const ARSENAL_PRIORITY_ORDER = ['bullets','garage','empire','dailies','mobpass','missions','smuggling','trading','travel','jobs','heists','gta','crimes','burglary','oc','busting','bosses','workshop','gym'];
   const USER_PRIORITY_ORDER = ['crimes','gta','heists','jobs','oc','travel','workshop','gym','busting','smuggling','trading','garage','bullets','bosses','empire','mobpass','missions','dailies'];
   const XP_PRIORITY_ORDER = ['travel','crimes','gta','heists','busting','jobs','oc',
     'dailies','missions','mobpass','bosses','gym','empire','workshop',
@@ -4270,7 +4284,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.71',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.72',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5897,7 +5911,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.71</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.72</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -5982,7 +5996,7 @@ async function garageApiSweep() {
     ['Working cash reserve','bullets','','protect money capital'],
     ['Crusher, garage and car sales','bullets','','repair sell crush cars'],
     ['Daily rewards / MOB Pass','bullets','','claim free prizes'],
-    ['Piracy, downloading and sales','cash','','risk files sell'],
+    ['Piracy, downloading and sales','rank','','crime nerve risk files sell'],
     ['Empire, Laundrette income','cash','','collect dirty money business'],
     ['Travel A/B cities / metro','travel','','xp nerve focus wit cooldown fare'],
     ['Drug trading / market profits','cash','','drug cargo sell buy prices'],
@@ -6000,7 +6014,7 @@ async function garageApiSweep() {
     ['Challenge reload','solver','','captcha refresh'],
     ['All module switches','modules','','activities on off'],
     ['Garage safety and fees','settings','garage','protected capacity'],
-    ['Piracy limits and nerve','settings','piracy','caught'],
+    ['Piracy limits and nerve','settings','crimes','caught'],
     ['Workshop and drugs','settings','drugs','craft material'],
     ['OC leader and invites','settings','oc','start teams'],
     ['Mission claims','settings','missions','story'],
@@ -6030,7 +6044,10 @@ async function garageApiSweep() {
     if(path.startsWith('trading.')){st.lastTradeCheck=0;metric('trading').nextAllowed=0;}
     if(path.startsWith('empire.'))st.lastEmpireCheck=0;
     if(path.startsWith('piracy.'))st.lastPiracyCheck=0;
-    if(path.startsWith('crimes.')||path==='modules.burglary')metric('crimes').nextAllowed=0;
+    if(path.startsWith('crimes.')||path==='modules.burglary'||path==='modules.piracy'||path.startsWith('piracy.')){
+      metric('crimes').nextAllowed=0;
+      if(path==='modules.piracy'){st.lastPiracyCheck=0;st.lastPiracyTurnAt=0;}
+    }
   }
   const cmdModule=(id,name,detail='')=>`<div class="mbx-line"><span>${escapeHtml(name)}
     ${detail?`<small>${escapeHtml(detail)}</small>`:''}</span>
@@ -6063,13 +6080,13 @@ async function garageApiSweep() {
             <div id="mbx-waiting-for" class="mbx-muted"></div></div>
           <div class="mbx-quick">
             <button data-cmd-page="bullets">Bullets<small>Factory · crusher</small></button>
-            <button data-cmd-page="cash">Cash<small>Piracy · Empire</small></button>
+            <button data-cmd-page="cash">Cash<small>Empire · Jobs</small></button>
             <button data-cmd-page="rank">Ranking<small>Crimes · GTA</small></button>
             <button data-cmd-page="travel">A/B travel<small>XP · resource refill</small></button>
             <button data-cmd-page="solver">AI solver<small>Gemini · OpenRouter</small></button>
           </div>`+
         cmdSection('Quick switches',cmdModule('bullets','Buy bullets')+
-          cmdModule('garage','Crusher and garage')+cmdModule('piracy','Piracy income')+
+          cmdModule('garage','Crusher and garage')+
           cmdModule('travel','Travel A/B','Independent of drug trading and smuggling'))+
         `<div class="mbx-foot">Press / to find a control. Drag the header to move this panel.</div>`;
     }else if(tab==='bullets'){
@@ -6087,18 +6104,15 @@ async function garageApiSweep() {
         cmdLink('Garage repair and crusher budget','settings','garage');
     }else if(tab==='cash'){
       html=title('Cash','Fund bullets without wasting travel costs.')+
-        cmdSection('Earning modules',cmdModule('piracy','Piracy file sales')+
-          cmdModule('empire','Empire & Laundrette')+
+        cmdSection('Earning modules',cmdModule('empire','Empire & Laundrette')+
           cmdModule('jobs','Criminal jobs')+
           cmdModule('smuggling','Supply Lines')+
           cmdModule('trading','Drug market trading')+
           cmdModule('workshop','Workshop'))+
         cmdSection('Profit protection',`<div class="mbx-grid">
-          ${cmdField('piracy.maxRiskPct','Piracy max risk (%)',1,50)}
           ${cmdField('trading.minNetProfit','Trade minimum profit ($)',1,1e9,1)}</div>`+
           cmdToggle('empire.collectAny','Collect Empire cash early'))+
         `<div class="mbx-actions"><button class="mbx-action" data-cmd-page="options">Trading cities ›</button>
-          <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="piracy">Piracy options ›</button>
           <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="drugs">Drugs and smuggling ›</button>
           <button class="mbx-action" data-cmd-page="settings" data-cmd-sec="jobs">Job limits ›</button>
           <button class="mbx-action" data-cmd-page="travel">Independent A/B travel ›</button></div>`;
@@ -6113,7 +6127,9 @@ async function garageApiSweep() {
           cmdToggle('crimes.breakins','Car break-ins')+
           cmdToggle('crimes.shoplifting','Shoplifting')+
           cmdToggle('modules.burglary','Burglary')+
-          cmdToggle('crimes.mixEnabled','Rotate enabled crime types','XP strategy selects the best enabled crime instead'))+
+          cmdToggle('modules.piracy','Piracy')+
+          cmdToggle('crimes.mixEnabled','Rotate enabled crime types','XP strategy scores direct crimes and gives piracy periodic turns'))+
+        cmdLink('Crime risk and piracy settings','settings','crimes')+
         cmdSection('Other XP modules',cmdModule('gta','GTA')+cmdModule('heists','Heists')+
           cmdModule('gym','Gym')+cmdModule('busting','Jail busts')+
           cmdModule('bosses','Boss fights')+
@@ -6173,7 +6189,6 @@ async function garageApiSweep() {
         cmdSection('Detailed settings',cmdLink('Organised crime / OC roles','settings','oc')+
           cmdLink('Garage, crushing and repairs','settings','garage')+
           cmdLink('Workshop, drugs and smuggling','settings','drugs')+
-          cmdLink('Piracy risks and downloads','settings','piracy')+
           cmdLink('Crimes, burglary and jail','settings','crimes')+
           cmdLink('General / reload / notifications','settings','general'))+
         cmdSection('Reports',cmdLink('Activity log','log')+
@@ -6294,7 +6309,7 @@ async function garageApiSweep() {
     } else if (tab === 'modules') {
       const groups=[
         ['Core activities', [['crimes','Crimes master switch','Individual crime switches are under Ranking or Crimes settings'],['gta','GTA','Steal cars using focus'],['heists','Heists','Spend wit on heists'],['gym','Gym','Train when energy is available'],['jailtime','Jail activities','Train and work while in jail'],['bullets','Auto-buy bullets','Buy the biggest available pack when cash exceeds your threshold; respect factory cooldowns']]],
-        ['Money and items', [['piracy','Piracy','Sell downloaded content for cash; restrict caught risk'],['jobs','Jobs','Eligible criminal jobs'],['empire','Empire','Collect earnings'],['workshop','Workshop','Items first, selected drugs if nothing craftable'],['smuggling','Smuggling','Run profitable deliveries'],['garage','Garage','Lock only 60+ cargo cars, preserve smaller smuggling fallback'],['trading','Drug trading','Travel A ↔ B and trade profitable cargo']]],
+        ['Money and items', [['jobs','Jobs','Eligible criminal jobs'],['empire','Empire','Collect earnings'],['workshop','Workshop','Items first, selected drugs if nothing craftable'],['smuggling','Smuggling','Run profitable deliveries'],['garage','Garage','Lock only 60+ cargo cars, preserve smaller smuggling fallback'],['trading','Drug trading','Travel A ↔ B and trade profitable cargo']]],
         ['Rewards and special', [['dailies','Daily objectives','Claim finished rewards'],['missions','Missions','Claim completed missions'],['mobpass','MOB Pass','Claim earned pass rewards'],['bosses','Bosses','Fight eligible Mob bosses'],['oc','Organised crime','Join and contribute to OCs'],['busting','Jail busting','Help prisoners escape']]],
       ];
       bd.innerHTML=`<div class="simple-title">What should run?</div><div class="hint">Green means enabled. Activities wait for their own resources, cooldowns and eligibility.</div>`+
@@ -6495,8 +6510,9 @@ async function garageApiSweep() {
           <div class="tog"><span>Car break-ins</span><div class="sw" data-b="crimes.breakins"></div></div>
           <div class="tog"><span>Shoplifting</span><div class="sw" data-b="crimes.shoplifting"></div></div>
           <div class="tog"><span>Burglary</span><div class="sw" data-b="modules.burglary"></div></div>
+          <div class="tog"><span>Piracy</span><div class="sw" data-b="modules.piracy"></div></div>
           <div class="tog"><span>Rotate enabled crime types</span><div class="sw" data-b="crimes.mixEnabled"></div></div>
-          <div class="mini-note">Master switch must be on. Only enabled crimes are checked or attempted. XP strategy scores enabled crimes by reward; other strategies can rotate enabled types.</div>
+          <div class="mini-note">Master switch must be on. Only enabled crimes are checked or attempted. XP strategy scores direct crimes and gives piracy periodic turns; other strategies can rotate enabled types.</div>
           <div class="row2">
             <div><label class="f">Burglary risk limit</label><div class="mini-note">No success cutoff; risk is independently capped.</div></div>
             <div><label class="f">Burglary max jail %</label><input type="number" data-k="burglary.maxJail"></div>
@@ -6506,8 +6522,8 @@ async function garageApiSweep() {
             <div><label class="f">Busts per minute</label><input type="number" data-k="busting.maxPerMinute"></div>
           </div>
           <div class="tog"><span>Always bust crew members</span><div class="sw" data-b="busting.alwaysCrew"></div></div>
-          <div class="mini-note">Jail activities are automatically selected by expected return. No minimum success setting.</div>`),
-        sec('piracy', 'Piracy cash income', `
+          <div class="mini-note">Jail activities are automatically selected by expected return. No minimum success setting.</div>
+          <div class="section-head">Piracy options</div>
           <div class="mini-note">Read your current files and risk from the game. Sell on Street or mBay only within your caught-risk limit. Search and downloads spend nerve, not cash. VPN upgrades and paid restores remain manual.</div>
           <div class="tog"><span>Sell ready files for cash</span><div class="sw" data-b="piracy.sell"></div></div>
           <div class="tog"><span>Start eligible new downloads</span><div class="sw" data-b="piracy.download"></div></div>
@@ -6812,7 +6828,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.71 loaded — individual crime switches', 'info');
+    log('Mobsteria v2.3.72 loaded — piracy integrated into crimes', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
