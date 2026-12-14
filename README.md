@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.74 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.75 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.75:** Attempt the Legacy bonus before resource bursts, but continue normal ranking if the original allocation cannot be read, page navigation fails, or insufficient points are available. Retry after two minutes (persisted across page reloads). Avoid forced reload loops. After a reset, require restoration before fallback; server challenge/auth/rate-limit guards remain authoritative. Syntax checked and mock fallback tests passed; not live-tested.
 
 - **v2.3.74:** If the Legacy JSON read is unavailable, open the recorded `/game/home/legacy` route and read the rendered page's structured talent allocation. Require a unique complete allocation reconciling all points before resetting. Use verified temporary write responses for normal restoration. The page component data shape is not captured in the HAR, so the fallback is experimental; resource actions remain blocked if it cannot verify the original. Syntax and mock allocation tests passed; not live-tested.
 
