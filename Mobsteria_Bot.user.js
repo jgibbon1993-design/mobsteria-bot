@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.68
+// @version      2.3.69
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -2229,53 +2229,93 @@
     const n=Number(quoted[1].replace(/,/g,'')),unit=String(quoted[2]||'').toLowerCase();
     return Number.isFinite(n)?n*({k:1000,m:1000000}[unit]||1):null;
   }
-  function garageUpgradePage() {
-    // Smuggling Upgrades tab renders its own cards on the same /game/smuggling
-    // route as the market and deliveries; inspect visible content, not URL alone.
-    const active=/^\/game\/smuggling\/?$/.test(location.pathname);
-    if(!active||!S.garage.upgradeCapacity)return false;
-    const me=garageCurrentDistrict();
-    if(!me){garageWarn('Smuggling upgrades: current district not confirmed');return false;}
-    const visible=[...document.querySelectorAll('button')].filter(garageVisible);
-    const candidates=visible.filter(b=>/^upgrade(?:\s+now)?$/i.test(garageText(b)));
-    for(const button of candidates){
-      let branch=null,car=null;
-      // Find the capacity branch, not other vehicle upgrades such as stealth,
-      // damage, or speed. Never select a different car with the same model.
-      for(let el=button.parentElement,d=0;el&&d<7;el=el.parentElement,d++){
-        const txt=garageText(el);
-        if(txt.length>1000)break;
-        if(/\b(?:door panels|drug capacity)\b/i.test(txt) &&
-           (el.querySelectorAll('button').length<=2)) {branch=el;break;}
+  // Upgrade costs verified against the 14 Dec HAR and the game's own
+  // captured DrugMarketV2 price formula. Keep purchases bounded by saved budget.
+  const GARAGE_UPGRADE_PRICES={speed:[15000,24000,38400,61440,98304],
+    capacity:[10000,15000,22500,33750,50625],
+    stealth:[20000,34000,57799,98259,167041],
+    durability:[12000,18000,27000,40500,60750]};
+  const GARAGE_UPGRADE_ORDER=['speed','capacity','stealth','durability'];
+  const GARAGE_UPGRADE_PENDING='mbx_v2369_upgrade_pending';
+  function garageUpgradeChoice(cars,config,cash,budget,reserve){
+    if(config?.max_level!==5||!Number.isFinite(cash)||!Number.isFinite(budget)||
+      !Number.isFinite(reserve))return null;
+    const eligible=[];
+    for(const car of cars){
+      // An exact garage ID and explicit lock are mandatory. Never use
+      // a capacity threshold or a model name as a substitute for the lock.
+      if(!car.lockKnown||!car.locked||car.moving||car.busy||
+         car.listing?.is_available!==true||car.damage!==0)continue;
+      for(const [priority,type] of GARAGE_UPGRADE_ORDER.entries()){
+        if(config.upgrade_types?.[type]?.id!==type)continue;
+        const level=car.listing?.upgrade_levels?.[type];
+        if(!Number.isSafeInteger(level)||level<0||level>=5)continue;
+        const price=GARAGE_UPGRADE_PRICES[type][level];
+        if(price>budget||price>cash-reserve)continue;
+        eligible.push({id:car.id,type,level,price,priority,cap:car.cap,name:car.listing.name});
       }
-      if(!branch)continue;
-      for(let el=branch.parentElement,d=0;el&&d<7;el=el.parentElement,d++){
-        const txt=garageText(el);
-        if(txt.length>1800)break;
-        const cap=garageCapacity(txt);
-        const city=garageLocation(txt);
-        // Price and capacity must be supported by the chosen car's own card.
-        if(cap!=null&&city===me){car={base:cap,text:txt};break;}
-      }
-      if(!car||car.base<S.garage.minBaseCapacity)continue;
-      const bt=garageText(button),xt=garageText(branch);
-      // Prefer an explicit Door Panels/Upgrade price, otherwise require the
-      // *branch* to show exactly one dollar amount (not the car's value).
-      let price=garageMoneyNear(bt+' '+xt,'(?:door panels|upgrade)');
-      if(price==null){
-        const prices=[...xt.matchAll(/\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)([kKmM]?)(?![a-zA-Z0-9])/g)];
-        if(prices.length===1){
-          const amount=Number(prices[0][1].replace(/,/g,''));
-          price=amount*({k:1000,m:1000000}[prices[0][2].toLowerCase()]||1);
-        }
-      }
-      if(!garageCashAllows(price,S.garage.maxCapacityUpgradeCost))continue;
-      if(/(?:level\s*5\s*\/\s*5|\bmax(?:ed)?\b)/i.test(xt))continue;
-      garageHold('upgrade',car.text.slice(0,80));button.click();
-      garageWarn('Requested Drug capacity / Door Panels upgrade for protected cargo car ($'+price+'); verify upgrade level');
-      st.lastGarageCheck=0;return true;
     }
-    return false;
+    // Spread investment: lowest level first, favour speed for XP cycles,
+    // then capacity, stealth and durability. Higher-capacity ties first.
+    return eligible.sort((a,b)=>a.level-b.level||a.priority-b.priority||b.cap-a.cap||a.price-b.price||a.id-b.id)[0]||null;
+  }
+  async function garageUpgradeLocked(cars,smuggle,home){
+    if(!S.garage.upgradeCapacity)return false;
+    const characterId=smuggle?.character?.id;
+    if(characterId==null)return false;
+    const key=GARAGE_UPGRADE_PENDING+'_'+String(characterId);
+    const pending=safeParse(GM_getValue(key,'null'));
+    if(pending){
+      const v=smuggle.vehicles.find(v=>String(v.id)===String(pending.id));
+      if(Number.isSafeInteger(v?.upgrade_levels?.[pending.type])&&v.upgrade_levels[pending.type]>pending.level){
+        GM_setValue(key,'null');
+        garageWarn('Verified pending '+pending.type+' upgrade for locked car '+pending.id);
+      }else{
+        garageWarn('Previous vehicle upgrade unconfirmed; no repeated purchase until verified');
+        return false;
+      }
+    }
+    if(now()-num(st.lastVehicleUpgradeAt)<120000)return false;
+    const local=cars.filter(c=>c.city===home&&c.lockKnown&&c.locked&&!c.moving&&!c.busy&&
+      c.damage===0&&c.listing?.is_available===true);
+    if(!local.length)return false;
+    const reserve=Math.max(num(S.garage.keepCash),
+      S.scheduler.mode==='arsenal'?num(S.bullets.operatingReserve):0);
+    const cash=smuggle.character?.money;
+    const cap=Number(S.garage.maxCapacityUpgradeCost);
+    if(cash==null||!Number.isFinite(Number(cash))||Number(cash)<=reserve||cap<=0)return false;
+    const config=await GET('/drug-smuggling/upgrades/config');
+    const target=garageUpgradeChoice(local,config,Number(cash),cap,reserve);
+    if(!target){
+      garageWarn('Locked vehicle upgrades: no eligible upgrade within budget');
+      return false;
+    }
+    // Recheck the lock by ID and vehicle state before a paid upgrade.
+    const fresh=await garageApiInventory();
+    const raw=fresh.rows.find(v=>garageId(v.id)===target.id);
+    const locked=raw&&[true,1,'1','true'].includes(raw.locked);
+    if(!locked||garageApiLocation(raw.location)!==home||
+       raw.shipping_end_time||garageFlag(raw.shipping_status?.required)||garageFlag(raw.shipping_status?.expired))return false;
+    const state=await GET('/drug-smuggling');
+    const v=state?.vehicles?.find(v=>garageId(v.id)===target.id);
+    if(String(state?.character?.id)!==String(characterId)||
+       !v||v.is_available!==true||Number(v.damage_percentage)!==0||
+       v.upgrade_levels?.[target.type]!==target.level||
+       !Array.isArray(state.active_operations)||state.active_operations.some(op=>garageId(op.vehicle_id??op.vehicle?.id)===target.id)||
+       state.character.money==null||!Number.isFinite(Number(state.character.money))||
+       Number(state.character.money)-reserve<target.price)return false;
+    GM_setValue(key,JSON.stringify({...target,at:now()}));
+    st.lastVehicleUpgradeAt=now();
+    const reply=await POST('/drug-smuggling/upgrades/'+target.id+'/purchase',{upgrade_type:target.type});
+    if(reply?.success!==true||reply.new_level!==target.level+1||
+       reply.money_spent!==target.price){
+      garageWarn('Upgrade result unconfirmed for locked car '+target.id+'; waiting for verification');
+      return false;
+    }
+    GM_setValue(key,'null');st.lastCharAt=0;st.lastGarageCheck=0;
+    garageWarn('Upgraded locked '+(target.name||target.id)+' '+target.type+' to level '+reply.new_level+
+      ' ($'+reply.money_spent.toLocaleString()+')');
+    return true;
   }
 
 // V2.3.12: The HAR verifies GET /garage?page=N and POST /garage/crusher
@@ -2343,9 +2383,9 @@ async function garageApiSweep() {
   const {rows,first,pages,total}=snapshot;
   const origin=garageApiLocation(first.location);
   if(origin!==home){garageWarn('Garage district differs from character location; skipping');return false;}
-  const smuggle=S.modules.smuggling?await GET('/drug-smuggling'):null;
+  const smuggle=(S.modules.smuggling||S.garage.upgradeCapacity)?await GET('/drug-smuggling'):null;
   // If the game changed the smuggling schema, avoid disposing of a working vehicle.
-  if(S.modules.smuggling && (!Array.isArray(smuggle?.vehicles)||!Array.isArray(smuggle?.active_operations))) {
+  if((S.modules.smuggling||S.garage.upgradeCapacity) && (!Array.isArray(smuggle?.vehicles)||!Array.isArray(smuggle?.active_operations))) {
     garageWarn('Smuggling vehicle state unavailable; no cars crushed');return false;
   }
   const vehicles=new Map((smuggle?.vehicles||[])
@@ -2384,6 +2424,10 @@ async function garageApiSweep() {
     return true;
   }
   const local=cars.filter(c=>c.city===home);
+  // One upgrade per two minutes leaves normal repair/crush turns available.
+  if(smuggle&&S.garage.upgradeCapacity&&!(S.modules.oc&&['active','planning'].includes(st.ocPhase))){
+    if(await garageUpgradeLocked(cars,smuggle,home))return true;
+  }
   // Protection locks are applied first if enabled. No extra unlocked
   // smuggling reserve, sales, shipping or profitability tests.
   if(!S.garage.crushLocal){garageWarn('Crushing disabled');return false;}
@@ -2637,7 +2681,7 @@ async function garageApiSweep() {
     }
     // The cross-page API scan works even when automatic page navigation is OFF.
     if(!garageTab&&!upgradeTab&&!S.garage.navigateToGarage&&
-       !S.garage.protect&&!S.garage.crushLocal)return false;
+       !S.garage.protect&&!S.garage.crushLocal&&!S.garage.upgradeCapacity)return false;
     const cadence=S.scheduler.mode==='arsenal'?
       Math.min(10,num(S.garage.checkMinutes)||10):num(S.garage.checkMinutes);
     if(now()-st.lastGarageCheck<cadence*60000) return false;
@@ -2648,7 +2692,7 @@ async function garageApiSweep() {
     }
     // Authoritative server data covers ALL pages, not just the visible 15.
     // Run one cross-page scan; never fall through to the old bulk DOM logic.
-    if(S.garage.protect||S.garage.crushLocal){
+    if(S.garage.protect||S.garage.crushLocal||S.garage.upgradeCapacity){
       const changed=await garageApiSweep();
       if(changed)return true;
       // No need to navigate to the GTA page after a complete API scan.
@@ -2656,9 +2700,7 @@ async function garageApiSweep() {
     }
     const inGta=/^\/game\/gta\/?$/.test(location.pathname);
     if(/^\/game\/smuggling\/?$/.test(location.pathname) && upgradeTab) {
-      if(garageUpgradePage())return true;
-      garageWarn('Smuggling upgrades: waiting for a verified local capacity upgrade card');
-      return false;
+      return false; // All paid upgrades use the locked-ID API path.
     }
     // Never auto-travel to another city merely to crush vehicles. This module
     // only works with the loaded on-screen garage and smuggling upgrade tabs.
@@ -4171,7 +4213,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.68',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.69',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5798,7 +5840,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.68</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.69</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6441,14 +6483,14 @@ async function garageApiSweep() {
           <div class="mini-note">Checks all Garage pages. Automatic cargo protection applies if enabled. Only confirmed unlocked cars in the current district are repaired and crushed; user locks are never removed.</div>
           <div class="tog"><span>Lock high-capacity cars automatically</span><div class="sw" data-b="garage.protect"></div></div>
           <div class="tog"><span>Repair and crush unlocked local cars</span><div class="sw" data-b="garage.crushLocal"></div></div>
-          <div class="tog"><span>Capacity upgrades on visible Smuggling Upgrades tab</span><div class="sw" data-b="garage.upgradeCapacity"></div></div>
+          <div class="tog"><span>Upgrade locked vehicles automatically (all four types)</span><div class="sw" data-b="garage.upgradeCapacity"></div></div>
           <div class="tog"><span>Open GTA Garage automatically for checks</span><div class="sw" data-b="garage.navigateToGarage"></div></div>
           <div class="row2"><div><label class="f">Protect capacity from</label><input type="number" min="1" data-k="garage.minBaseCapacity"></div>
              <div><label class="f">Garage check interval (minutes)</label><input type="number" min="10" data-k="garage.checkMinutes"></div></div>
           <label class="f">Maximum total crusher fee ($)</label><input type="number" min="0" data-k="garage.maxCrushTotalFee">
           <div class="mini-note">Unlocked local cars, including 90–100% damaged cars, are fully repaired before crushing. No sales, relocation or profitability tests. Repairs reserve the crusher fee as well as the cash reserve. Locked or busy cars are left alone. Automatic high-capacity protection is applied first if enabled.</div>
           <div class="row2"><div><label class="f">Max repair cost ($)</label><input type="number" min="0" data-k="garage.maxRepairCost"></div>
-             <div><label class="f">Max capacity upgrade ($)</label><input type="number" min="0" data-k="garage.maxCapacityUpgradeCost"></div></div>
+             <div><label class="f">Max cost per vehicle upgrade ($)</label><input type="number" min="0" data-k="garage.maxCapacityUpgradeCost"></div></div>
           <label class="f">Keep cash reserve ($)</label><input type="number" min="0" data-k="garage.keepCash">
           <div class="mini-note">Repairs use the verified /garage/repair API and are checked against a fresh Garage snapshot. Maximum repair cost applies per car and the cash reserve is maintained. Door Panels upgrades still require visible priced controls. An uncertain repair result prevents another paid action until checked.</div>`),
         sec('drugs', 'Drugs, smuggling &amp; trading', `
@@ -6703,7 +6745,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.68 loaded — budgeted repair and crush for unlocked cars', 'info');
+    log('Mobsteria v2.3.69 loaded — locked-only vehicle upgrades', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
