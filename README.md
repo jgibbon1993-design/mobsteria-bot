@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.65 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.66 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.66:** Locked vehicles smuggle only between configured Travel A/B cities, with XP-first scoring and profitable cargo preferred; garage relocation excludes locked cars. Legacy specialist bursts preserve capacity and allocate remaining points to observed GTA loot ranks, then restore a persisted original allocation. The candidate read endpoint has not been verified live; no reset is attempted without a complete, reconciled allocation. Syntax checked and allocation planning tested with mock data; not tested on a live account.
 
 - **v2.3.65:** OpenRouter backup automatically tries the other free models when one returns a rate-limit (429) or server error.
 - **v2.3.64:** Backup vision solver now defaults to free OpenRouter models (`google/gemma-4-31b-it:free`, `google/gemma-4-26b-a4b-it:free`); paid Qwen-VL models remain selectable. Free tier: 50 requests/day, or 1,000/day after buying $10 credit once. Create a key at openrouter.ai/keys. Not yet tested live.
