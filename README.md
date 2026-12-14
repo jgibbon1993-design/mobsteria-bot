@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.71 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.72 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.72:** Piracy is part of Crimes, with an individual switch on Ranking and piracy options inside Crimes settings. No independent cash scheduler slot. Piracy respects the master switch, nerve burst and floor, existing risk limit and its saved preferences; it receives rotation/periodic XP-mode turns and works alone. Syntax and mock scheduling tests passed; not live-tested.
 
 - **v2.3.71:** Independent pickpocketing, car break-ins, shoplifting and burglary switches on Ranking and detailed Crimes settings. The crime master switch still pauses all four. XP ranking and rotation only consider enabled crime types; burglary can run alone in all modes. Existing car break-in and burglary preferences are preserved; new switches default on. No Legacy reset when every crime is disabled. Syntax checked and mocked crime selection tested; not live-tested.
 
