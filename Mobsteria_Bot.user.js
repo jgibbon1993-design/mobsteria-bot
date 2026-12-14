@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.62
+// @version      2.3.63
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -10,8 +10,7 @@
 // @grant        GM_setValue
 // @connect      ntfy.sh
 // @connect      api.mobsteria.com
-// @connect      dashscope-intl.aliyuncs.com
-// @connect      dashscope.aliyuncs.com
+// @connect      openrouter.ai
 // @connect      generativelanguage.googleapis.com
 // @updateURL    https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.meta.js
 // @downloadURL  https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.user.js
@@ -4139,7 +4138,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.62',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.63',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -4221,9 +4220,9 @@ async function garageApiSweep() {
   const QWEN_KEY_STORE='mbx_qwen_vision_key_local';
   const QWEN_ENABLED_STORE='mbx_qwen_vision_backup_enabled';
   const QWEN_MODEL_STORE='mbx_qwen_vision_model';
-  const QWEN_MODELS=['qwen3-vl-plus','qwen-vl-max','qwen-vl-plus'];
-  const QWEN_DEFAULT_MODEL='qwen3-vl-plus';
-  const QWEN_URL='https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions';
+  const QWEN_MODELS=['qwen/qwen3-vl-235b-a22b-instruct','qwen/qwen3-vl-32b-instruct','qwen/qwen2.5-vl-72b-instruct'];
+  const QWEN_DEFAULT_MODEL='qwen/qwen3-vl-235b-a22b-instruct';
+  const QWEN_URL='https://openrouter.ai/api/v1/chat/completions';
   const GEMINI_MODEL='gemini-3.6-flash';
   const GEMINI_FALLBACK_MODEL='gemini-3.5-flash-lite';
   const photoRetryAfter=new Map();
@@ -4320,8 +4319,7 @@ async function garageApiSweep() {
       }});
     }
     const payload={model,max_tokens:250,temperature:0,
-      messages:[{role:'user',content}],
-      response_format:{type:'json_object'}
+      messages:[{role:'user',content}]
     };
     const reply=await qwenVisionRequest(key,QWEN_URL,'POST',payload);
     const message=reply?.choices?.[0]?.message;
@@ -5218,7 +5216,7 @@ async function garageApiSweep() {
       const hasKey=Boolean(String(GM_getValue(QWEN_KEY_STORE,'')||'').trim());
       const message=hasKey?
         'Qwen API key is saved. Enter a new key, CLEAR to remove, or Cancel to keep it.':
-        'Enter Qwen API key for the vision backup (Alibaba Cloud Model Studio / DashScope):';
+        'Enter Qwen API key for the vision backup (OpenRouter, openrouter.ai/keys):';
       const entered=window.prompt(message,'');
       if(entered===null)return;
       const value=entered.trim();
@@ -5752,7 +5750,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.62</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.63</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -5851,7 +5849,7 @@ async function garageApiSweep() {
     ['Gym, bosses and busting','rank','','energy jail'],
     ['Resource thresholds / priority','strategy','','nerve focus wit burst'],
     ['Gemini AI key and connection','solver','','captcha solver'],
-    ['Qwen vision backup','solver','','api key qwen dashscope model captcha'],
+    ['Qwen vision backup','solver','','api key qwen openrouter model captcha'],
     ['Challenge reload','solver','','captcha refresh'],
     ['All module switches','modules','','activities on off'],
     ['Garage safety and fees','settings','garage','protected capacity'],
@@ -6014,7 +6012,7 @@ async function garageApiSweep() {
               <select id="mbx-qwen-model">${QWEN_MODELS.map(m=>
                 `<option value="${m}" ${GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)===m?'selected':''}>${m}</option>`).join('')}</select></div>
               <div class="mbx-field"><label>Connection</label><button class="mbx-action" id="mbx-test-qwen-route">Test Qwen</button></div></div>
-            <div class="mbx-foot">Backup runs if Gemini fails. Qwen is billed through Alibaba Cloud Model Studio (DashScope, international endpoint).</div>`);
+            <div class="mbx-foot">Backup runs if Gemini fails. Qwen runs through OpenRouter and is billed from your OpenRouter credit.</div>`);
     }else if(tab==='more'){
       html=title('Tools & settings','Direct links to all the original controls.')+
         cmdSection('Automation',cmdLink('Travel A/B · XP & resources','travel')+
@@ -6473,7 +6471,7 @@ async function garageApiSweep() {
           <label class="f" for="mbx-qwen-model">Qwen model</label>
           <select id="mbx-qwen-model">${QWEN_MODELS.map(m=>`<option value="${m}" ${GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)===m?'selected':''}>${m}</option>`).join('')}</select>
           <button type="button" class="soft-btn" id="mbx-test-qwen-route">Test Qwen connection</button>
-          <div class="hint">Qwen is billed through Alibaba Cloud Model Studio (DashScope, international endpoint). Its key is held in local Tampermonkey settings and used only for Qwen API requests.</div>
+          <div class="hint">Qwen runs through OpenRouter and is billed from your OpenRouter credit. Its key is held in local Tampermonkey settings and used only for Qwen API requests.</div>
           <div class="row2">
             <div><label class="f">Refresh if stuck (min)</label><input type="number" min="0" data-k="stuckReloadMins"></div>
             <div><label class="f">Refresh every (min)</label><input type="number" min="0" data-k="autoReloadMins"></div>
@@ -6662,7 +6660,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.62 loaded — independent A/B travel with optional route joining', 'info');
+    log('Mobsteria v2.3.63 loaded — independent A/B travel with optional route joining', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');

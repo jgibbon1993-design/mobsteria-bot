@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.62 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.63 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -54,7 +54,8 @@ outside the route. A live account has not yet been tested.
 
 ## Notable changes
 
-- **v2.3.62:** Replaced the OpenAI Vision backup with Qwen-VL (Alibaba Cloud Model Studio / DashScope, international endpoint, models `qwen3-vl-plus`, `qwen-vl-max`, `qwen-vl-plus`). Gemini remains primary. Previously saved OpenAI key/settings are no longer used; enter a DashScope API key under **Solver**. Not yet tested against a live challenge.
+- **v2.3.63:** Qwen-VL backup now runs through OpenRouter (no phone verification needed; create a key at openrouter.ai/keys). Models: `qwen/qwen3-vl-235b-a22b-instruct`, `qwen/qwen3-vl-32b-instruct`, `qwen/qwen2.5-vl-72b-instruct`.
+- **v2.3.62:** Replaced the OpenAI Vision backup with Qwen-VL. Gemini remains primary. Previously saved OpenAI key/settings are no longer used. Not yet tested against a live challenge.
 - **v2.3.50:** Fixed job reward parsing from the 6 Dec 2026 HAR (min/max cash, bullets and XP), joinable multiplayer lobbies, Arsenal strategy selection, and earlier Empire collection.
 - **v2.3.51:** Configurable working-capital reserve, two-pack bullet purchase optimisation and alternative-factory price alerts.
 - **v2.3.52:** Selective and value-conscious local garage repairs, guarded car sell-versus-crush decisions, no blind repeats after uncertain responses.
