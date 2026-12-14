@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.70 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.71 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.71:** Independent pickpocketing, car break-ins, shoplifting and burglary switches on Ranking and detailed Crimes settings. The crime master switch still pauses all four. XP ranking and rotation only consider enabled crime types; burglary can run alone in all modes. Existing car break-in and burglary preferences are preserved; new switches default on. No Legacy reset when every crime is disabled. Syntax checked and mocked crime selection tested; not live-tested.
 
 - **v2.3.70:** New-install and one-time existing-settings defaults for the recent garage, upgrade, smuggling and resource changes. Upgrade cap rises from the old $25,000 default to $170,000; legacy 45-minute garage and 5-minute smuggling check intervals migrate to 10 and 3 minutes. Relevant modules and repair/crush, protection, locked upgrades and delivery completion are enabled; sales and relocation remain disabled. Custom numerical limits, valid city pair, cash reserves, strategy and OC settings are preserved. A previous-settings backup is saved locally. Syntax and mocked migration tests passed; not live-tested.
 
