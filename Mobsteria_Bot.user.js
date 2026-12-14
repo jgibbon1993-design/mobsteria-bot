@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.66
+// @version      2.3.67
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -104,7 +104,7 @@
     smuggling: { minLoad: 20, autoTravelToComplete: true, minExpectedProfit: 1, keepCash: 50000, checkMinutes: 5, allowedDrugs: [...DRUG_LIST] },
     // Garage uses visible game controls only: no guessed garage endpoints.
     // Only auto-lock 60+ base cargo cars. Smaller cars remain available unlocked.
-    garage: { minBaseCapacity: 60, checkMinutes: 45, sellForCash:true, maxCrushTotalFee: 100000,
+    garage: { minBaseCapacity: 60, checkMinutes: 10, sellForCash:true, maxCrushTotalFee: 100000,
       protect: true, crushLocal: true, repair: true, upgradeCapacity: true, shipAfterCrushToA: true,
       navigateToGarage: true, maxRepairCost: 25000,
       maxCapacityUpgradeCost: 25000, keepCash: 50000 },
@@ -264,13 +264,19 @@
     S.oc.preferredOperations=['Import Dock Raid','Sporting Goods Robbery','Casino Robbery'];
     S.garage=deepMerge(DEFAULTS.garage,S.garage||{});
     S.garage.minBaseCapacity=Math.max(1,Math.min(500,Math.round(Number(S.garage.minBaseCapacity)||60)));
-    S.garage.checkMinutes=Math.max(10,Math.min(240,Math.round(Number(S.garage.checkMinutes)||45)));
+    S.garage.checkMinutes=Math.max(10,Math.min(240,Math.round(Number(S.garage.checkMinutes)||10)));
     S.garage.maxCrushTotalFee=Math.max(0,Number(S.garage.maxCrushTotalFee)||0);
     S.garage.maxRepairCost=Math.max(0,Number(S.garage.maxRepairCost)||0);
     S.garage.maxCapacityUpgradeCost=Math.max(0,Number(S.garage.maxCapacityUpgradeCost)||0);
     S.garage.keepCash=Math.max(0,Number(S.garage.keepCash)||0);
   }
   normalizeResearchOptions();
+  if(!GM_getValue('mbx_v2367_repair_first_migrated',false)){
+    S.garage.repair=true;
+    if(S.garage.checkMinutes===45)S.garage.checkMinutes=10;
+    GM_setValue(STORE_KEY,JSON.stringify(S));
+    GM_setValue('mbx_v2367_repair_first_migrated',true);
+  }
   // Set Silverton / The Docks as defaults for existing accounts where neither
   // side was configured. Never overwrite a user's saved custom city pair.
   if(!GM_getValue('mbx_v2318_pair_defaults_migrated',false)){
@@ -2310,6 +2316,22 @@ async function garageApiInventory() {
     throw new Error('Garage list incomplete or duplicated; no cars crushed');
   return {rows,first,pages,total};
 }
+function garageRepairBatch(damaged,maxPerCar,limit,min){
+  const batch=[];let batchCost=0;
+  if(!Number.isFinite(maxPerCar)||maxPerCar<0||!Number.isFinite(limit)||limit<0)
+    return {batch,batchCost};
+  const available=damaged.filter(c=>!c.moving&&!c.busy&&Number.isFinite(c.damage)&&
+    c.damage>0&&c.damage<=100&&Number.isFinite(c.repairCost)&&c.repairCost>=0&&
+    c.repairCost<=maxPerCar);
+  available.sort((a,b)=>Number(!!(a.locked||a.upgraded||a.cap>=min))-
+    Number(!!(b.locked||b.upgraded||b.cap>=min))||a.repairCost-b.repairCost||a.id-b.id);
+  for(const c of available){
+    if(batch.length>=8)break;
+    if(batchCost+c.repairCost>limit)continue;
+    batch.push(c);batchCost+=c.repairCost;
+  }
+  return {batch,batchCost};
+}
 async function garageApiSweep() {
   const home=garageCurrentDistrict();
   if(!home){garageWarn('Current district unknown; no automated crushing');return false;}
@@ -2366,80 +2388,40 @@ async function garageApiSweep() {
   const fallbackSmallCar=S.modules.smuggling&&!hasLargeSmugglingCar
     ? usableLocal.filter(c=>c.cap<min&&c.cap>=smugglingLoad)
         .sort((a,b)=>b.cap-a.cap)[0] : null;
-  // v2.3.52: repair eligible, local, unprotected crusher candidates only.
-  // The captured GTA2 game bundle verifies POST /garage/repair with
-  // {carIds:[...]} and provides damage_percentage and repair_cost. Check
-  // all garage pages, including protected/high-capacity and remote cars.
-  // A pending/unaffordable/unknown repair BLOCKS crushing, rather than
-  // destroying a damaged vehicle or silently skipping it.
-  if(cars.some(c=>!Number.isFinite(c.damage)||c.damage<0||c.damage>100)){
-    garageWarn('Repair-first blocked: garage damage data incomplete; no cars crushed');return false;
-  }
-  const localPrice=Number(st.localBulletPrice);
+  // Mandatory repair-first: no bullet-price, profitability or severity gate.
+  // Local idle cars, including locked smuggling cars, may be repaired.
   const capital=S.scheduler.mode==='arsenal'?
     Math.max(num(S.garage.keepCash),num(S.bullets.operatingReserve)):
     num(S.garage.keepCash);
-  // Repair only when the twice-discounted bullet-value estimate beats the
-  // repair cost, and the repair does not consume reserved working capital.
-  const damaged=S.garage.repair && Number.isFinite(localPrice)&&localPrice>0?
-    local.filter(c=>!c.locked&&!c.moving&&!c.busy&&!c.upgraded&&c.cap<min&&
-      c.id!==fallbackSmallCar?.id&&c.damage>0&&c.damage<90&&
-      Number.isFinite(c.repairCost)&&c.repairCost>=0&&
-      c.repairCost<=num(S.garage.maxRepairCost)&&
-      c.repairCost<=Number(st.char?.money)-capital&&
-      Number.isFinite(c.bulletValue)&&c.bulletValue>=1&&
-      (Math.min(25000,Math.floor(c.bulletValue/Math.pow(1-c.damage/100,2)))-
-        c.bulletValue)*localPrice>=c.repairCost*1.4):[];
-  if(damaged.length){
-    if(!S.garage.repair){
-      garageWarn(damaged.length+' damaged cars remain; enable Garage repairs before crushing');return false;
-    }
-    if(damaged.some(c=>!Number.isFinite(c.repairCost)||c.repairCost<0)){
-      garageWarn('Repair-first blocked: a damaged car has no verified repair price');return false;
-    }
-    // Never submit repair requests for vehicles still moving/in a mission.
-    // Even if other cars are repairable, the crusher waits until ALL are done.
-    const available=damaged.filter(c=>!c.moving&&!c.busy);
+  const damaged=local.filter(c=>Number.isFinite(c.damage)&&c.damage>0&&c.damage<=100);
+  let repairDeferred='';
+  if((S.garage.crushLocal||S.garage.repair)&&damaged.length){
     const maxPerCar=Number(S.garage.maxRepairCost);
     const limit=Number(st.char?.money)-capital;
-    if(!Number.isFinite(maxPerCar)||maxPerCar<0||!Number.isFinite(limit)){
-      garageWarn('Repair-first blocked: repair budget or available cash unknown');return false;
+    const {batch,batchCost}=garageRepairBatch(damaged,maxPerCar,limit,min);
+    if(batch.length){
+      const repairIds=batch.map(c=>c.id);
+      garageHold('repair',repairIds.join(','),{phase:'api-pending',type:'selected',
+        ids:repairIds,count:repairIds.length,cost:batchCost,at:now()});
+      await POST('/garage/repair',{carIds:repairIds});
+      const after=await garageApiInventory();
+      const afterById=new Map(after.rows.map(c=>[garageId(c?.id),
+        c.damage_percentage==null?NaN:Number(c.damage_percentage)]));
+      if(!repairIds.every(id=>afterById.has(id)&&afterById.get(id)===0)){
+        garageWarn('Repair response unconfirmed for '+repairIds.length+
+          ' cars; no crushing or blind repair retry');return false;
+      }
+      st.garageHold=null;GM_setValue(GARAGE_HOLD_KEY,'null');
+      st.lastGarageCheck=0;st.lastCharAt=0;
+      garageWarn('Verified full repair of '+repairIds.length+' cars ($'+batchCost.toLocaleString()+
+        '); '+(damaged.length-repairIds.length)+' local damaged cars remain');
+      return true;
     }
-    // Local crusher candidates first; then all other damaged cars including
-    // protected and remote vehicles. Repairs are ID-selective, never repair-all.
-    available.sort((a,b)=>Number(b.city===home)-Number(a.city===home)||a.id-b.id);
-    const batch=[];
-    let batchCost=0;
-    for(const c of available){
-      if(batch.length>=8)break;
-      if(c.repairCost>maxPerCar)continue;
-      if(batchCost+c.repairCost>limit)continue;
-      batch.push(c);batchCost+=c.repairCost;
-    }
-    if(!batch.length){
-      const busyCount=damaged.length-available.length;
-      const overCap=available.filter(c=>c.repairCost>maxPerCar).length;
-      garageWarn('Repair-first blocked: '+damaged.length+' damaged cars ('+busyCount+
-        ' busy/in transit, '+overCap+' over $'+maxPerCar.toLocaleString()+
-        ' repair limit); cash reserve/repair availability must be satisfied');
-      return false;
-    }
-    const repairIds=batch.map(c=>c.id);
-    garageHold('repair',repairIds.join(','),{phase:'api-pending',type:'selected',
-      ids:repairIds,count:repairIds.length,cost:batchCost,at:now()});
-    // Store the hold BEFORE the paid call, and do not repeat it if uncertain.
-    await POST('/garage/repair',{carIds:repairIds});
-    const after=await garageApiInventory();
-    const afterById=new Map(after.rows.map(c=>[garageId(c?.id),Number(c?.damage_percentage)]));
-    if(!repairIds.every(id=>afterById.has(id)&&afterById.get(id)===0)){
-      garageWarn('Repair response unconfirmed for '+repairIds.length+
-        ' cars; no crushing or blind repair retry');return false;
-    }
-    st.garageHold=null;GM_setValue(GARAGE_HOLD_KEY,'null');
-    st.lastGarageCheck=0;
-    garageWarn('Verified repair of '+repairIds.length+' cars ($'+batchCost.toLocaleString()+
-      '); '+(damaged.length-repairIds.length)+' damaged remain, crusher waits for all');
-    return true;
+    const busyCount=damaged.filter(c=>c.moving||c.busy).length;
+    const overCap=damaged.filter(c=>Number.isFinite(c.repairCost)&&c.repairCost>maxPerCar).length;
+    repairDeferred=damaged.length+' damaged cars waiting for repair ('+busyCount+
+      ' busy/in transit, '+overCap+' over per-car budget; check cash and repair prices)';
+    garageWarn(repairDeferred);
   }
   if(!S.garage.crushLocal){garageWarn('Scanned '+pages+' garage pages; crushing disabled');return false;}
   if(S.modules.oc && ['active','planning'].includes(st.ocPhase)){
@@ -2536,7 +2518,7 @@ async function garageApiSweep() {
   const budget=Math.floor(num(S.garage.maxCrushTotalFee)/fee);
   const n=Math.min(selected.length,8,afford,budget);
   if(!Number.isInteger(n)||n<=0){
-    garageWarn('Scanned '+pages+' pages ('+total+' cars); no safe, affordable local cars to crush');return false;
+    garageWarn(repairDeferred||'Scanned '+pages+' pages ('+total+' cars); no safe, affordable local cars to crush');return false;
   }
   const ids=selected.slice().sort((a,b)=>b.bulletValue-a.bulletValue).slice(0,n).map(c=>c.id);
   // The HAR proves the ID-selective endpoint and its queued_cars result.
@@ -2740,7 +2722,7 @@ async function garageApiSweep() {
     if(!garageTab&&!upgradeTab&&!S.garage.navigateToGarage&&
        !S.garage.protect&&!S.garage.crushLocal)return false;
     const cadence=S.scheduler.mode==='arsenal'?
-      Math.min(10,num(S.garage.checkMinutes)||45):num(S.garage.checkMinutes);
+      Math.min(10,num(S.garage.checkMinutes)||10):num(S.garage.checkMinutes);
     if(now()-st.lastGarageCheck<cadence*60000) return false;
     st.lastGarageCheck=now();
     if(garageHoldActive()){
@@ -4286,7 +4268,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.66',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.67',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5913,7 +5895,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.66</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.67</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6096,7 +6078,7 @@ async function garageApiSweep() {
           ${cmdField('bullets.minCash','Extra protected cash ($)',0,1e9,1000)}</div>
           <div class="mbx-foot">Arsenal mode keeps the higher reserve available for earning.</div>`)+
         cmdSection('Car decisions',cmdToggle('garage.crushLocal','Crush eligible cars')+
-          cmdToggle('garage.repair','Profitable repairs')+
+          cmdToggle('garage.repair','Repair damaged cars (including 90–100%)')+
           cmdToggle('garage.sellForCash','Sell when better for bullets')+
           cmdToggle('garage.protect','Protect cargo cars'))+
         cmdSection('Other rewards',cmdModule('jobs','Criminal jobs')+
@@ -6560,13 +6542,13 @@ async function garageApiSweep() {
           <div class="tog"><span>Ship remaining unlocked cars to trading City A after crushing</span><div class="sw" data-b="garage.shipAfterCrushToA"></div></div>
           <div class="tog"><span>Sell low-bullet-value cars when cash buys more bullets</span><div class="sw" data-b="garage.sellForCash"></div></div>
           <div class="tog"><span>Crush unprotected local low-capacity cars</span><div class="sw" data-b="garage.crushLocal"></div></div>
-          <div class="tog"><span>Repair all damaged cars before crushing</span><div class="sw" data-b="garage.repair"></div></div>
+          <div class="tog"><span>Repair damaged cars (required for crushing)</span><div class="sw" data-b="garage.repair"></div></div>
           <div class="tog"><span>Capacity upgrades on visible Smuggling Upgrades tab</span><div class="sw" data-b="garage.upgradeCapacity"></div></div>
           <div class="tog"><span>Open GTA Garage automatically for checks</span><div class="sw" data-b="garage.navigateToGarage"></div></div>
           <div class="row2"><div><label class="f">Protect capacity from</label><input type="number" min="1" data-k="garage.minBaseCapacity"></div>
              <div><label class="f">Garage check interval (minutes)</label><input type="number" min="10" data-k="garage.checkMinutes"></div></div>
           <label class="f">Maximum total crusher fee ($)</label><input type="number" min="0" data-k="garage.maxCrushTotalFee">
-          <div class="mini-note">All damaged cars (including locked and high-capacity cars) must be repaired first, across every Garage page. If any car is busy, its damage or repair price is unknown, or repairs cannot be afforded, crushing waits. Only unprotected low-capacity cars in your current district are crushed using the ID-selective request.</div>
+          <div class="mini-note">Local damaged cars, including locked cars and cars with 90–100% damage, are repaired without a profit test. Every crusher candidate must be confirmed at 0% damage. Busy or unaffordable cars wait; other fully repaired eligible cars can still be crushed.</div>
           <div class="row2"><div><label class="f">Max repair cost ($)</label><input type="number" min="0" data-k="garage.maxRepairCost"></div>
              <div><label class="f">Max capacity upgrade ($)</label><input type="number" min="0" data-k="garage.maxCapacityUpgradeCost"></div></div>
           <label class="f">Keep cash reserve ($)</label><input type="number" min="0" data-k="garage.keepCash">
@@ -6823,7 +6805,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.66 loaded — Legacy speciality/loot and locked A/B smuggling', 'info');
+    log('Mobsteria v2.3.67 loaded — mandatory full repairs before crushing', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
