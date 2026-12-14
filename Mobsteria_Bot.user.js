@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.65
+// @version      2.3.66
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -1305,6 +1305,144 @@
     return false;
   }
 
+  // Legacy: recorded write endpoints and talent costs (2026-12-14 HAR).
+  // The read endpoint is not in that HAR; never reset unless a complete
+  // allocation is returned and its total cost reconciles.
+  const LEGACY_SPECIALITY={crimes:'crime_specialist',burglary:'crime_specialist',
+    gta:'gta_specialist',heists:'heist_specialist'};
+  const LEGACY_CAPACITY=['max_nerve','max_focus','max_wit','max_energy'];
+  const LEGACY_LOOT=[['gta_scavenger',10,3],['gta_loot_styrofoam_cup',5,1],
+    ['gta_loot_stripped_chassis',5,1],['gta_loot_stolen_tools',5,1],
+    ['gta_lucid_rush_powder',15,1],['gta_loot_concrete_mix',5,1]];
+  const LEGACY_COST={crime_specialist:3,gta_specialist:3,heist_specialist:3,
+    max_nerve:2,max_focus:2,max_wit:2,max_energy:2,jail_buster:10,
+    workshop_queue:2,safehouse_builder:1,drug_tolerance:1,
+    ...Object.fromEntries(LEGACY_LOOT.map(([k,c])=>[k,c]))};
+  let legacyReadBackoff=0;
+  function legacyStorageKey(){
+    return st.char?.id==null?null:'mbx_legacy_restore_v1_'+String(st.char.id);
+  }
+  function legacyAllocation(data){
+    for(const n of [data?.updated_stats,data?.stats,data?.legacy,data?.data?.stats,data?.data,data]){
+      if(!n||!n.talents||typeof n.talents!=='object'||Array.isArray(n.talents))continue;
+      const free=n.legacy_points,spent=n.legacy_points_spent;
+      if(!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(spent)||spent<0)continue;
+      const talents={};let ok=true,total=0;
+      for(const [k,v] of Object.entries(n.talents)){
+        if(k==='reset_at')continue;
+        if(!Number.isSafeInteger(v)||v<0||v>100){ok=false;break;}
+        if(!v)continue;
+        if(!Object.hasOwn(LEGACY_COST,k)){ok=false;break;}
+        talents[k]=v;total+=v*LEGACY_COST[k];
+      }
+      if(ok&&total===spent)return {free,spent,talents};
+    }
+    return null;
+  }
+  function legacySame(a,b){
+    return !!a&&!!b&&Object.keys({...a,...b}).every(k=>(a[k]||0)===(b[k]||0));
+  }
+  function legacyPlan(original,speciality){
+    // Retain capacity ranks so changing build cannot intentionally shrink bars.
+    const wanted={};let left=original.free+original.spent;
+    for(const k of LEGACY_CAPACITY)if(original.talents[k]){
+      wanted[k]=original.talents[k];left-=wanted[k]*LEGACY_COST[k];
+    }
+    if(left<15)return null;
+    wanted[speciality]=5;left-=15;
+    for(const [k,cost,observedMax] of LEGACY_LOOT){
+      // Respect the highest ranks actually observed in the HAR. No trial
+      // purchases past a verified rank or purchases with insufficient points.
+      const rank=Math.min(observedMax,Math.floor(left/cost));
+      if(rank>0){wanted[k]=rank;left-=rank*cost;}
+    }
+    return wanted;
+  }
+  async function legacyRead(){
+    const a=legacyAllocation(await GET('/legacy'));
+    if(!a)throw Error('Legacy allocation unavailable or unknown; no reset performed');
+    return a;
+  }
+  async function legacyApply(wanted,current){
+    const total=current.free+current.spent;
+    if(legacySame(current.talents,wanted))return current;
+    let next=current;
+    if(Object.entries(current.talents).some(([k,v])=>v>(wanted[k]||0))){
+      const reply=await POST('/legacy/reset-talents');
+      next=legacyAllocation(reply);
+      if(reply?.success!==true||!next||next.spent!==0||next.free!==total)
+        throw Error('Legacy reset not confirmed');
+    }
+    for(const [talent_key,rank] of Object.entries(wanted)){
+      for(let i=next.talents[talent_key]||0;i<rank;i++){
+        if(next.free<LEGACY_COST[talent_key])throw Error('Legacy budget changed');
+        const reply=await POST('/legacy/spend-points',{talent_key,points:1});
+        const after=legacyAllocation(reply);
+        const expected={...next.talents,[talent_key]:(next.talents[talent_key]||0)+1};
+        if(reply?.success!==true||!after||after.free+after.spent!==total||!legacySame(after.talents,expected))
+          throw Error('Legacy upgrade not confirmed: '+talent_key);
+        next=after;
+      }
+    }
+    if(!legacySame(next.talents,wanted))throw Error('Legacy target not confirmed');
+    return next;
+  }
+  async function restoreLegacyIfPending(){
+    const key=legacyStorageKey();
+    if(!key)return;
+    const pending=safeParse(GM_getValue(key,'null'));
+    if(!pending)return;
+    if(!pending.original?.talents||!Number.isSafeInteger(pending.original.spent))
+      throw Error('Saved Legacy allocation invalid; manual review required');
+    const current=await legacyRead();
+    const restored=await legacyApply(pending.original.talents,current);
+    if(!legacySame(restored.talents,pending.original.talents)||restored.spent!==pending.original.spent)
+      throw Error('Original Legacy allocation not verified; recovery retained');
+    GM_setValue(key,'null');
+    st.lastCharAt=0;
+    log('Legacy: original allocation restored','good');
+  }
+  async function runWithLegacy(key,fn){
+    const speciality=LEGACY_SPECIALITY[key],resource=MODULE_RESOURCE[key];
+    if(!speciality)return fn();
+    if(!resourceTrigger(resource,1))return false;
+    const storage=legacyStorageKey();
+    if(!storage||now()<legacyReadBackoff)return fn();
+    let original;
+    try{original=await legacyRead();}
+    catch(e){
+      if(e instanceof AuthError||e instanceof ChallengeError||e instanceof RateLimitError)throw e;
+      legacyReadBackoff=now()+15*60000;
+      log('Legacy: allocation not verified; normal actions without reset','warn');
+      return fn();
+    }
+    const wanted=legacyPlan(original,speciality);
+    if(!wanted)return fn();
+    if(legacySame(original.talents,wanted))return fn();
+    GM_setValue(storage,JSON.stringify({original,at:now()}));
+    let actions=0,failed=null;
+    try{
+      await legacyApply(wanted,original);
+      log('Legacy: '+speciality+' level 5 plus GTA loot for '+resource+' burst','good');
+      await refreshChar(true);
+      for(let i=0;i<20&&S.running&&!st.challenge&&!isJailed()&&!isHospital()&&ownLease();i++){
+        if(!await fn())break;
+        actions++;
+        if(actions>1)st.stats.actions++;
+        await refreshChar(true);
+        if(cur(resource)<=resourceFloor(resource))break;
+        if(S.scheduler.batchResources&&!st.resourceCycles[resource])break;
+      }
+    }catch(e){failed=e;}
+    // Server challenge/auth/rate-limit stops take precedence. The account-
+    // scoped snapshot is recovered before any later normal scheduler action.
+    if(!(failed instanceof AuthError||failed instanceof ChallengeError||failed instanceof RateLimitError)&&!st.challenge){
+      try{await restoreLegacyIfPending();}catch(e){failed=failed||e;}
+    }
+    if(failed)throw failed;
+    return actions>0;
+  }
+
   // ---- GTA (focus): XP/money score, optionally mastery-first in Progression mode.
   async function doGta() {
     const focus = cur('focus');
@@ -2362,7 +2500,7 @@ async function garageApiSweep() {
       garageWarn('Crusher still processing cars; shipping deferred');
       return false;
     }
-    const remaining=cars.filter(c=>!c.moving&&!c.busy&&c.city!==destination);
+    const remaining=cars.filter(c=>!c.locked&&!c.upgraded&&!c.moving&&!c.busy&&c.city!==destination);
     if(remaining.length){
       const ids=remaining.slice(0,10).map(c=>c.id);
       garageHold('ship',ids.join(','),{phase:'api-pending',ids,
@@ -2746,7 +2884,7 @@ async function garageApiSweep() {
       const margin=firstNumber(x,['profit_per_unit','profitPerUnit'])??(buy!=null&&sell!=null?sell-buy:null);
       const avail=firstNumber(x,['available_quantity','available_stock','stock_available','max_quantity','stock']);
       return {id,name,sell,buy,margin,available:avail==null?Infinity:Math.max(0,avail)};
-    }).filter(x=>x.id!=null&&x.buy!=null&&x.buy>=0&&x.sell!=null&&x.sell>0&&x.margin>0&&
+    }).filter(x=>x.id!=null&&x.buy!=null&&x.buy>=0&&x.sell!=null&&x.sell>0&&x.margin!=null&&
       S.smuggling.allowedDrugs.some(d=>d.toLowerCase()===x.name.toLowerCase())&&x.available>0);
   }
   async function doSmuggling({force=false}={}){
@@ -2798,18 +2936,23 @@ async function garageApiSweep() {
     const listed=Array.isArray(sm.vehicles)?sm.vehicles:Array.isArray(sm.available_vehicles)?sm.available_vehicles:[];
     // A signed-in account may have cars in other districts or damaged/assigned.
     // Always report exactly what the endpoint offered, not garage inventory count.
+    const pair=travelPair();
+    if(!pair||!pair.includes(Number(originId))){smuggleNote('Waiting in configured A/B route');return false;}
+    const opposite=pair.find(id=>id!==Number(originId));
+    const inventory=await garageApiInventory();
+    const locked=new Set(inventory.rows.filter(v=>garageFlag(v.locked)).map(v=>String(v.id)));
     const capacities=listed.map(v=>firstNumber(v,['modified_capacity','drug_capacity','cargo_capacity','capacity'])).filter(x=>x!=null);
-    const cars=listed.filter(v=>smugglingVehicleUsable(v)&&!active.some(op=>
+    const cars=listed.filter(v=>locked.has(String(v.id))&&smugglingVehicleUsable(v)&&!active.some(op=>
       String(op.vehicle_id??op.vehicle?.id)===String(v.id)))
       .sort((a,b)=>(firstNumber(b,['modified_capacity','drug_capacity','cargo_capacity','capacity'])||0)-
                    (firstNumber(a,['modified_capacity','drug_capacity','cargo_capacity','capacity'])||0));
     if(!cars.length){
       const available=listed.filter(v=>v.is_available===true).length;
       const maxCap=capacities.length?Math.max(...capacities):'unknown';
-      smuggleWarn(`No eligible smuggling vehicle: ${listed.length} listed, ${available} marked available, max capacity ${maxCap}, configured minimum load ${S.smuggling.minLoad}; check damage, district and active use`);
+      smuggleWarn(`No eligible locked smuggling vehicle: ${listed.length} listed, ${available} marked available, max capacity ${maxCap}, configured minimum load ${S.smuggling.minLoad}; check damage, district and active use`);
       return false;
     }
-    const destinations=Array.isArray(sm.destinations)?sm.destinations:Array.isArray(sm.available_destinations)?sm.available_destinations:[];
+    const destinations=(Array.isArray(sm.destinations)?sm.destinations:Array.isArray(sm.available_destinations)?sm.available_destinations:[]).filter(d=>Number(d.id)===opposite);
     if(!destinations.length){smuggleWarn('No destination data in smuggling response');return false;}
     // Always prefer the live smuggling account balance; another module's
     // cached character balance may be stale after a recent purchase.
@@ -2847,7 +2990,7 @@ async function garageApiSweep() {
           // otherwise profitable run merely because a FULL load exceeds budget.
           const spending=Math.max(0,cash-num(S.smuggling.keepCash));
           const affordableUnits=drug.buy>0?Math.floor(spending/drug.buy):capacity;
-          const quantity=Math.floor(Math.min(capacity,drug.available,affordableUnits));
+          const quantity=Math.floor(Math.min(capacity,drug.available,affordableUnits,drug.margin<0?Math.max(1,num(S.smuggling.minLoad)):Infinity));
           if(quantity<Math.max(1,num(S.smuggling.minLoad))){
             if(affordableUnits<Math.max(1,num(S.smuggling.minLoad)))belowReserve++;else belowMinLoad++;
             continue;
@@ -2866,13 +3009,13 @@ async function garageApiSweep() {
       await sleep(rand(150,350));
     }
     if(!candidates.length){
-      smuggleWarn(pricedRoutes?`No eligible shipment: ${pricedRoutes} destination quotes; ${notProfitable} with no positive-margin allowed drug; ${belowReserve} loads blocked by cash reserve; ${belowMinLoad} below min load (${S.smuggling.minLoad})`:
+      smuggleWarn(pricedRoutes?`No eligible shipment: ${pricedRoutes} destination quotes; ${notProfitable} with no allowed drug; ${belowReserve} loads blocked by cash reserve; ${belowMinLoad} below min load (${S.smuggling.minLoad})`:
         `No usable destination price response (${priceErrors} failed requests)`);return false;
     }
     candidates.sort((a,b)=>b.heuristic-a.heuristic);
     const eligible=[];let unverified=0,rejected=0;
     // A bounded number of authoritative server previews, no brute-force API loop.
-    smuggleNote(`Found ${candidates.length} price-positive route/cargo combinations; checking game preview…`);
+    smuggleNote(`Found ${candidates.length} A/B route/cargo combinations; checking game preview…`);
     let previewErrors=0, badQuote=0, moneyBlocked=0;
     for(const c of candidates.slice(0,10)){
       const payload={vehicle_id:c.car.id,destination_id:c.dest.id,
@@ -2886,7 +3029,7 @@ async function garageApiSweep() {
       const quote=smugglingQuote(preview),net=quote?.expected??quote?.profit;
       if(!quote){unverified++;badQuote++;continue;}
       if(quote.overCapacity||!quote.affordable||quote.cost>cash-num(S.smuggling.keepCash)||
-          quote.profit<=0||net<num(S.smuggling.minExpectedProfit)){
+          !Number.isFinite(net)){
         rejected++;
         if(quote.cost>cash-num(S.smuggling.keepCash)||!quote.affordable)moneyBlocked++;
         continue;
@@ -2896,23 +3039,28 @@ async function garageApiSweep() {
         'travel_seconds','estimated_duration_seconds']) ||
         (firstNumber(details,['duration_minutes','travel_minutes'])||0)*60;
       const xp=firstNumber(details,['smuggling_xp','expected_xp','xp_reward']);
-      // XP is not exposed in this HAR's preview. Do not fabricate an XP
-      // reward: use expected $/hour as a documented fallback.
-      const reward=(objective()==='xp'&&xp!=null)?xp:net;
-      const score=reward/(duration>0?duration/3600:1);
+      // Prefer verified XP/hour. If absent, shortest verified delivery then net return.
+      const score=xp!=null&&duration>0?xp*3600/duration:xp;
       eligible.push({c,payload,quote,score,duration,xp});
     }
     if(!eligible.length){
-      smuggleWarn(`No viable preview: ${unverified} unverified (${badQuote} missing amounts, ${previewErrors} request errors); ${rejected} rejected (${moneyBlocked} cash/reserve), minimum expected profit $${S.smuggling.minExpectedProfit}. No purchase made`);
+      smuggleWarn(`No viable preview: ${unverified} unverified (${badQuote} missing amounts, ${previewErrors} request errors); ${rejected} rejected (${moneyBlocked} cash/reserve), cash and cargo safeguards enforced. No purchase made`);
       return false;
     }
-    eligible.sort((a,b)=>b.score-a.score);
+    eligible.sort((a,b)=>{
+      if(a.score!=null&&b.score!=null&&a.score!==b.score)return b.score-a.score;
+      if((a.score!=null)!==(b.score!=null))return a.score!=null?-1:1;
+      if(a.duration>0&&b.duration>0&&a.duration!==b.duration)return a.duration-b.duration;
+      const an=a.quote.expected??a.quote.profit,bn=b.quote.expected??b.quote.profit;
+      return Number(bn>=num(S.smuggling.minExpectedProfit))-Number(an>=num(S.smuggling.minExpectedProfit))||bn-an;
+    });
     const {c,payload,quote}=eligible[0];
     smuggleNote(`Selected ${c.quantity} ${c.drug.name} to ${c.dest.name||c.dest.id}; verifying car, slot and cash before launch…`);
     // Re-check live city/vehicle/slot before any PAID start. Route prices
     // and availability can change during multiple preview requests.
     const fresh=await GET('/drug-smuggling');
-    if(String(fresh?.character?.location?.id)!==String(originId) ||
+    const freshGarage=await garageApiInventory();
+    if(!freshGarage.rows.some(v=>String(v.id)===String(c.car.id)&&garageFlag(v.locked))||String(fresh?.character?.location?.id)!==String(originId) ||
         !(fresh.vehicles||fresh.available_vehicles||[]).some(v=>String(v.id)===String(c.car.id)&&smugglingVehicleUsable(v))||
         (fresh.active_operations||[]).length>=Math.max(1,firstNumber(fresh,['progression.operations_limit'])??slots)){
       const freshCars=fresh.vehicles||fresh.available_vehicles||[];
@@ -4028,7 +4176,7 @@ async function garageApiSweep() {
     const tradingDue=S.modules.trading&&at>=metric('trading').nextAllowed&&
       (tradePlan()||tradePending()||at-Number(st.lastTradeCheck||0)>=120000);
     if(tradingDue)raise('trading');
-    if(S.modules.smuggling && (!xpRush||st.smugglePending) &&
+    if(S.modules.smuggling &&
        at-Number(st.lastSmuggleCheck||0)>=Number(S.smuggling.checkMinutes||5)*60000 &&
        at>=metric('smuggling').nextAllowed)raise('smuggling');
     // Every spendable resource deserves a turn, even when crimes are already
@@ -4138,7 +4286,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.65',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.66',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5287,6 +5435,7 @@ async function garageApiSweep() {
     let completedCycle = false;
     try {
       await refreshChar(false);
+      await restoreLegacyIfPending();
 
       if (isJailed()) {
         if (st.paused?.reason !== 'jail') {
@@ -5341,13 +5490,15 @@ async function garageApiSweep() {
         let acted = false;
         try {
           st.activeModule = key;
-          acted = await fn();
+          acted = await runWithLegacy(key,fn);
           observeModule(key,acted ? 'action' : 'empty',now()-began);
         } catch (e) {
           if (e instanceof ChallengeError || e instanceof AuthError || e instanceof RateLimitError) throw e;
           observeModule(key,'error',now()-began,e);
           // Preserve the first error and avoid flooding the log each second.
           log(`${key}: ${e.message} (backing off)`, 'warn');
+          const recoveryKey=legacyStorageKey();
+          if(recoveryKey&&safeParse(GM_getValue(recoveryKey,'null')))throw e;
         } finally { st.activeModule = ''; }
         if (acted) {
           resourceTurnComplete(key);
@@ -5762,7 +5913,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.65</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.66</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6406,7 +6557,7 @@ async function garageApiSweep() {
         sec('garage', 'Garage and smuggling cars', `
           <div class="mini-note">Only acts on confirmed visible Garage rows. Cargo capacity 60+ is protected. Crushing is local to your current district; no travel for crushing. User locks are never removed.</div>
           <div class="tog"><span>Lock high-capacity cars automatically</span><div class="sw" data-b="garage.protect"></div></div>
-          <div class="tog"><span>Ship remaining eligible cars to trading City A after crushing</span><div class="sw" data-b="garage.shipAfterCrushToA"></div></div>
+          <div class="tog"><span>Ship remaining unlocked cars to trading City A after crushing</span><div class="sw" data-b="garage.shipAfterCrushToA"></div></div>
           <div class="tog"><span>Sell low-bullet-value cars when cash buys more bullets</span><div class="sw" data-b="garage.sellForCash"></div></div>
           <div class="tog"><span>Crush unprotected local low-capacity cars</span><div class="sw" data-b="garage.crushLocal"></div></div>
           <div class="tog"><span>Repair all damaged cars before crushing</span><div class="sw" data-b="garage.repair"></div></div>
@@ -6441,7 +6592,7 @@ async function garageApiSweep() {
           <div class="mini-note">Supply Lines buys cargo for you. It compares live prices from your CURRENT district to each destination. Any available car meeting min load can run; garage's 60+ is only a permanent protection rule.</div>
           <label class="f">Allowed smuggling cargo</label>
           <div class="chips">${DRUG_LIST.map((d) => `<div class="chip ${S.smuggling.allowedDrugs.includes(d) ? 'on' : ''}" data-smuggle-drug="${d}">${d}</div>`).join('')}</div>
-          <div class="row2"><div><label class="f">Minimum net profit ($)</label><input type="number" min="0" data-k="smuggling.minExpectedProfit"></div><div><label class="f">Reserve cash ($)</label><input type="number" min="0" data-k="smuggling.keepCash"></div></div>
+          <div class="row2"><div><label class="f">Preferred net profit ($)</label><input type="number" min="0" data-k="smuggling.minExpectedProfit"></div><div><label class="f">Reserve cash ($)</label><input type="number" min="0" data-k="smuggling.keepCash"></div></div>
           <div class="mini-note">Destination and drug change with live prices. The game preview confirms cost, estimated payout, success chance and duration before any paid launch; XP not exposed uses profit/hour as fallback.</div>
           <div class="tog"><span>Travel to finish smuggles</span><div class="sw" data-b="smuggling.autoTravelToComplete"></div></div>
           <div class="mini-note">A/B travel is configured separately under the Travel tab. Smuggling can still travel to complete Supply Lines missions using its own option above.</div>
@@ -6672,7 +6823,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.65 loaded — independent A/B travel with optional route joining', 'info');
+    log('Mobsteria v2.3.66 loaded — Legacy speciality/loot and locked A/B smuggling', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
