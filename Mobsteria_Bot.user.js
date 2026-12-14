@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.69
+// @version      2.3.70
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -101,13 +101,13 @@
     workshop: { useEnhancer: false, rotate: 0, itemsFirst: true,
       saveForAdvanced: true, targetItemName: '',
       drugsFallback: true, navigateToItems: true, maxItemCost: 25000, keepCash: 50000 },
-    smuggling: { minLoad: 20, autoTravelToComplete: true, minExpectedProfit: 1, keepCash: 50000, checkMinutes: 5, allowedDrugs: [...DRUG_LIST] },
-    // Garage uses visible game controls only: no guessed garage endpoints.
-    // Only auto-lock 60+ base cargo cars. Smaller cars remain available unlocked.
+    smuggling: { minLoad: 20, autoTravelToComplete: true, minExpectedProfit: 1, keepCash: 50000, checkMinutes: 3, allowedDrugs: [...DRUG_LIST] },
+    // Garage: protect high-capacity vehicles, repair/crush unlocked cars,
+    // and upgrade only confirmed locked vehicles via verified API requests.
     garage: { minBaseCapacity: 60, checkMinutes: 10, sellForCash:false, maxCrushTotalFee: 100000,
       protect: true, crushLocal: true, repair: true, upgradeCapacity: true, shipAfterCrushToA: false,
       navigateToGarage: true, maxRepairCost: 25000,
-      maxCapacityUpgradeCost: 25000, keepCash: 50000 },
+      maxCapacityUpgradeCost: 170000, keepCash: 50000 },
     busting: { alwaysCrew: true, maxPerMinute: 4 },
     delays: { min: 2500, max: 6000 },
     // Pace site requests and obey server retry instructions. This does not disguise browser events.
@@ -249,7 +249,7 @@
     S.pacing.requestGapMs=Math.max(250,Math.min(3000,Number(S.pacing.requestGapMs)||450));
     S.smuggling.minExpectedProfit=Math.max(0,Number(S.smuggling.minExpectedProfit)||0);
     S.smuggling.keepCash=Math.max(0,Number(S.smuggling.keepCash)||0);
-    S.smuggling.checkMinutes=Math.max(3,Math.min(60,Number(S.smuggling.checkMinutes)||5));
+    S.smuggling.checkMinutes=Math.max(3,Math.min(60,Number(S.smuggling.checkMinutes)||3));
     if(!Array.isArray(S.smuggling.allowedDrugs)) S.smuggling.allowedDrugs=[...DRUG_LIST];
     S.smuggling.allowedDrugs=S.smuggling.allowedDrugs.filter(n=>DRUG_LIST.includes(n));
     S.workshop=deepMerge(DEFAULTS.workshop,S.workshop||{});
@@ -375,6 +375,47 @@
     S.scheduler.alternateResources=false;
     GM_setValue(STORE_KEY,JSON.stringify(S));
     GM_setValue('mbx_v2347_rank_focus_migrated',true);
+  }
+  // User-requested one-time adoption of the latest garage, smuggling and
+  // resource-burst defaults. Preserve deliberate custom numerical budgets,
+  // route choices, cargo preferences, OC settings and strategy selection.
+  function applyRecentDefaults(cfg){
+    for(const key of ['garage','smuggling','travel','crimes','gta','heists'])
+      cfg.modules[key]=true;
+    Object.assign(cfg.garage,{protect:true,crushLocal:true,repair:true,
+      upgradeCapacity:true,sellForCash:false,shipAfterCrushToA:false});
+    if(Number(cfg.garage.maxCapacityUpgradeCost)===25000)
+      cfg.garage.maxCapacityUpgradeCost=170000;
+    if(Number(cfg.garage.checkMinutes)===45)cfg.garage.checkMinutes=10;
+    if(Number(cfg.smuggling.checkMinutes)===5)cfg.smuggling.checkMinutes=3;
+    cfg.smuggling.autoTravelToComplete=true;
+    cfg.scheduler.batchResources=true;
+    for(const [key,oldValue,newValue] of [
+      ['nerveStartPct',80,90],['nerveStopPct',15,10],
+      ['focusStartPct',80,90],['focusStopPct',15,10]]){
+      if(Number(cfg.scheduler[key])===oldValue)cfg.scheduler[key]=newValue;
+    }
+    // Keep the selected Travel pair. Only replace an invalid/unconfigured pair.
+    const validPair=(a,b)=>a!==b&&TRADING_CITIES.some(c=>c.id===a)&&TRADING_CITIES.some(c=>c.id===b);
+    if(!validPair(cfg.travel.cityA,cfg.travel.cityB)){
+      const a=Number(cfg.trading.cityA),b=Number(cfg.trading.cityB);
+      const pair=validPair(a,b)?[a,b]:[1,2];
+      cfg.travel.cityA=pair[0];cfg.travel.cityB=pair[1];
+    }
+    cfg.travel.joinFromOtherCity=true;
+    cfg.trading.loopTravel=false;
+    if(!Array.isArray(cfg.smuggling.allowedDrugs)||!cfg.smuggling.allowedDrugs.length)
+      cfg.smuggling.allowedDrugs=[...DRUG_LIST];
+    return cfg;
+  }
+  if(!GM_getValue('mbx_v2370_recent_defaults',false)){
+    // Save the previous settings for manual recovery; don't change running state.
+    GM_setValue('mbx_v2370_previous_settings',JSON.stringify(S));
+    applyRecentDefaults(S);
+    normaliseResourceSettings();
+    normalizeResearchOptions();
+    GM_setValue(STORE_KEY,JSON.stringify(S));
+    GM_setValue('mbx_v2370_recent_defaults',true);
   }
   function save() { GM_setValue(STORE_KEY, JSON.stringify(S)); }
   function safeParse(s) { try { return JSON.parse(s); } catch { return null; } }
@@ -4213,7 +4254,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.69',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.70',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5840,7 +5881,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.69</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.70</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6492,7 +6533,7 @@ async function garageApiSweep() {
           <div class="row2"><div><label class="f">Max repair cost ($)</label><input type="number" min="0" data-k="garage.maxRepairCost"></div>
              <div><label class="f">Max cost per vehicle upgrade ($)</label><input type="number" min="0" data-k="garage.maxCapacityUpgradeCost"></div></div>
           <label class="f">Keep cash reserve ($)</label><input type="number" min="0" data-k="garage.keepCash">
-          <div class="mini-note">Repairs use the verified /garage/repair API and are checked against a fresh Garage snapshot. Maximum repair cost applies per car and the cash reserve is maintained. Door Panels upgrades still require visible priced controls. An uncertain repair result prevents another paid action until checked.</div>`),
+          <div class="mini-note">Repairs use the verified /garage/repair API and a fresh Garage snapshot. Maximum repair cost applies per car; the cash reserve is maintained. Locked-vehicle upgrades use the verified Supply Lines API, with $170,000 as the new default per-upgrade limit. Unconfirmed paid actions are held for verification.</div>`),
         sec('drugs', 'Drugs, smuggling &amp; trading', `
           <div class="tog"><span>Craft affordable Items before drugs</span><div class="sw" data-b="workshop.itemsFirst"></div></div>
           <div class="tog"><span>Save materials for advanced item recipes (recommended)</span><div class="sw" data-b="workshop.saveForAdvanced"></div></div>
@@ -6745,7 +6786,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.69 loaded — locked-only vehicle upgrades', 'info');
+    log('Mobsteria v2.3.70 loaded — updated defaults for garage, upgrades, smuggling and resource bursts', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
