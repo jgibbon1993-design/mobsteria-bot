@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.72 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.73 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.73:** Crimes, GTA and heists no longer run without a verified level-5 Legacy speciality allocation. Missing character ID, unreadable original talents, insufficient points and failed upgrade verification hold the resource action instead of falling back to unboosted spending. Logs identify the reason; allocation reads retry after two minutes. The original-allocation read endpoint still needs live verification; the captured HAR only proves reset/spend responses. Mocked guards and syntax checked; not live-tested.
 
 - **v2.3.72:** Piracy is part of Crimes, with an individual switch on Ranking and piracy options inside Crimes settings. No independent cash scheduler slot. Piracy respects the master switch, nerve burst and floor, existing risk limit and its saved preferences; it receives rotation/periodic XP-mode turns and works alone. Syntax and mock scheduling tests passed; not live-tested.
 
