@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.69 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.70 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.70:** New-install and one-time existing-settings defaults for the recent garage, upgrade, smuggling and resource changes. Upgrade cap rises from the old $25,000 default to $170,000; legacy 45-minute garage and 5-minute smuggling check intervals migrate to 10 and 3 minutes. Relevant modules and repair/crush, protection, locked upgrades and delivery completion are enabled; sales and relocation remain disabled. Custom numerical limits, valid city pair, cash reserves, strategy and OC settings are preserved. A previous-settings backup is saved locally. Syntax and mocked migration tests passed; not live-tested.
 
 - **v2.3.69:** Locked-only vehicle upgrades use the captured Supply Lines API, independently of visible tabs. All four upgrade types are supported up to level 5. Existing per-upgrade cap and cash reserve are respected; upgrades prioritise lower levels and speed for XP. Unlocking, busy cars and unverified purchases are guarded. Syntax checked and mocked upgrade selection tested; not live-tested.
 
