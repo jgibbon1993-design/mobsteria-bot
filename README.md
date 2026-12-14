@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.66 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.67 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.67:** Mandatory repair before crushing, including 90–100% damage; no profitability or bullet-price restriction. Locked local cars can be repaired but not crushed. Existing per-car repair budget and cash reserve remain. Fully repaired cars can be processed even when another car is waiting for repair. Old default 45-minute garage interval migrates to 10 minutes. Syntax checked and repair selection tested with mocks; not live-tested.
 
 - **v2.3.66:** Locked vehicles smuggle only between configured Travel A/B cities, with XP-first scoring and profitable cargo preferred; garage relocation excludes locked cars. Legacy specialist bursts preserve capacity and allocate remaining points to observed GTA loot ranks, then restore a persisted original allocation. The candidate read endpoint has not been verified live; no reset is attempted without a complete, reconciled allocation. Syntax checked and allocation planning tested with mock data; not tested on a live account.
 
