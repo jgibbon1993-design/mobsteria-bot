@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.70
+// @version      2.3.71
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -72,7 +72,7 @@
       oc: false,
     },
     // Resource use is randomized and rotated; no fixed wait-for-resource thresholds.
-    crimes: { keepNerve: 0, breakins: true, mixEnabled: true },
+    crimes: { keepNerve: 0, pickpocket: true, breakins: true, shoplifting: true, mixEnabled: true },
     piracy: { sell:true,download:true,search:true,maxRiskPct:8,keepNerve:10,checkSeconds:60 },
     burglary: { maxJail: 30 },
     jail: {},
@@ -258,6 +258,8 @@
     S.workshop.saveForAdvanced=S.workshop.saveForAdvanced!==false;
     S.workshop.targetItemName=String(S.workshop.targetItemName||'').trim().slice(0,80);
     S.crimes=deepMerge(DEFAULTS.crimes,S.crimes||{});
+    for(const k of ['pickpocket','breakins','shoplifting'])S.crimes[k]=S.crimes[k]!==false;
+    S.modules.burglary=S.modules.burglary!==false;
     S.oc=deepMerge(DEFAULTS.oc,S.oc||{});
     if(!Array.isArray(S.oc.roles))S.oc.roles=[4,2,3,5];
     // Apply the requested order to previously saved bot settings.
@@ -1247,14 +1249,23 @@
   // Four-way fair rotation over real crime attempts. No fixed success-percent
   // threshold, and XP / cash scoring still chooses the best target WITHIN a type.
   const CRIME_CYCLE=['pickpocket','car','shoplifting','burglary'];
+  function crimeEnabled(kind){
+    if(!S.modules.crimes)return false;
+    switch(kind){
+      case 'pickpocket':return S.crimes.pickpocket!==false;
+      case 'car':return S.crimes.breakins!==false;
+      case 'shoplifting':return S.crimes.shoplifting!==false;
+      case 'burglary':return S.modules.burglary===true;
+      default:return false;
+    }
+  }
+  function anyCrimeEnabled(){return CRIME_CYCLE.some(crimeEnabled);}
   function crimeCycle(){
-    if(!S.crimes.mixEnabled)return [];
-    return CRIME_CYCLE.filter(k=>k==='burglary'?S.modules.burglary:
-      S.modules.crimes && (k!=='car'||S.crimes.breakins));
+    return S.crimes.mixEnabled?CRIME_CYCLE.filter(crimeEnabled):[];
   }
   function preferredCrimeType(){
     const kinds=crimeCycle();
-    return kinds.includes(st.crimeNextType)?st.crimeNextType:kinds[0]||'pickpocket';
+    return kinds.includes(st.crimeNextType)?st.crimeNextType:kinds[0]||CRIME_CYCLE.find(crimeEnabled)||null;
   }
   function recordCrimeTurn(kind){
     const kinds=crimeCycle();
@@ -1263,6 +1274,7 @@
     GM_setValue(CRIME_TURN_KEY,st.crimeNextType);
   }
   function mixedCrimeChoice(ranked){
+    ranked=ranked.filter(c=>crimeEnabled(c.kind)&&Number.isFinite(c.rating?.score));
     // XP focus chooses the best-rated crime instead of forcing variety.
     if(S.scheduler.mode==='xp'||!S.crimes.mixEnabled)return ranked[0]||null;
     const kinds=crimeCycle(),wanted=preferredCrimeType();
@@ -1280,23 +1292,23 @@
   async function doCrimes() {
     const nerve = cur('nerve');
     const available = nerve - Math.max(num(S.crimes.keepNerve),resourceFloor('nerve'));
-    if (available < 1 || !resourceTrigger('nerve', 1)) return false;
+    if (!anyCrimeEnabled()||available < 1 || !resourceTrigger('nerve', 1)) return false;
 
     const choices=[];
     // Parallel reads reduce latency without overlapping action POST requests.
     const [pp,bi,sl,burglary]=await Promise.all([
-      GET('/crimes2/pickpocketing'),
-      S.crimes.breakins ? GET('/crimes2/car-breakins') : Promise.resolve(null),
-      GET('/crimes2/shoplifting'),
-      S.scheduler.mode==='xp'&&S.modules.burglary ? GET('/crimes2/burglary') : Promise.resolve(null)
+      crimeEnabled('pickpocket') ? GET('/crimes2/pickpocketing') : Promise.resolve(null),
+      crimeEnabled('car') ? GET('/crimes2/car-breakins') : Promise.resolve(null),
+      crimeEnabled('shoplifting') ? GET('/crimes2/shoplifting') : Promise.resolve(null),
+      S.scheduler.mode==='xp'&&crimeEnabled('burglary') ? GET('/crimes2/burglary') : Promise.resolve(null)
     ]);
-    for (const t of pp.targets || []) {
+    for (const t of pp?.targets || []) {
       if (num(t.nerve_cost)>available || num(t.time_remaining)<=4 || !t.target_hash) continue;
       choices.push({kind:'pickpocket',id:'pickpocket:'+(t.name||t.target_hash),name:t.name,
         data:t,cost:num(t.nerve_cost),url:`/crimes2/pickpocketing/attempt/${t.target_hash}`});
     }
     let needsCarSearch=false, carSearchCost=0;
-    if (S.crimes.breakins && bi) {
+    if (crimeEnabled('car') && bi) {
       const fresh=!!bi.session && (!bi.session.expires_at || new Date(bi.session.expires_at).getTime()>now()+5000);
       for (const c of (fresh ? bi.session.cars||[] : [])) {
         if (c.broken || num(c.nerve_cost)>available || c.id==null) continue;
@@ -1306,7 +1318,7 @@
       carSearchCost=num(bi.config?.nerve_cost_search)||2;
       needsCarSearch=!(fresh && (bi.session.cars||[]).some(c=>!c.broken)) && available>=carSearchCost+2;
     }
-    for (const s of sl.stores||[]) {
+    for (const s of sl?.stores||[]) {
       if (s.is_locked || num(s.nerve_cost)>available || s.id==null) continue;
       choices.push({kind:'shoplifting',id:'shoplifting:'+s.id,name:s.name,data:shopliftingProbability(s),cost:num(s.nerve_cost),
         url:`/crimes2/shoplifting/attempt/${s.id}`});
@@ -1323,10 +1335,10 @@
           url:`/crimes2/burglary/attempt/${t.unique_id}`});
       }
     }
-    const ranked=rankChoices(choices);
+    const ranked=rankChoices(choices.filter(c=>crimeEnabled(c.kind)));
     // On the car turn, search once if the street needs refreshing.
     if (S.scheduler.mode!=='xp' && S.crimes.mixEnabled &&
-        preferredCrimeType()==='car' && needsCarSearch && carSearchCost>0) {
+        preferredCrimeType()==='car' && crimeEnabled('car') && needsCarSearch && carSearchCost>0) {
       await POST('/crimes2/car-breakins/search');
       recordCrimeTurn('car');
       log('Crime rotation: searched a street for car break-ins','info');
@@ -1334,6 +1346,7 @@
     }
     if (ranked.length && Number.isFinite(ranked[0].rating.score)) {
       const c=mixedCrimeChoice(ranked);
+      if(!c||!crimeEnabled(c.kind))return false;
       const r=await POST(c.url);
       const result=r?.result||r;
       learnReward(c.id,result);
@@ -1343,7 +1356,7 @@
         result?.success===false||result?.jailed?'warn':'good');
       return true;
     }
-    if (needsCarSearch && carSearchCost>0) {
+    if (crimeEnabled('car')&&needsCarSearch && carSearchCost>0) {
       await POST('/crimes2/car-breakins/search');
       recordCrimeTurn('car');
       log('Searched a street for parked cars','info');
@@ -1452,6 +1465,7 @@
   async function runWithLegacy(key,fn){
     const speciality=LEGACY_SPECIALITY[key],resource=MODULE_RESOURCE[key];
     if(!speciality)return fn();
+    if(key==='crimes'&&!anyCrimeEnabled())return false;
     if(!resourceTrigger(resource,1))return false;
     const storage=legacyStorageKey();
     if(!storage||now()<legacyReadBackoff)return fn();
@@ -3088,9 +3102,11 @@ async function garageApiSweep() {
 
   // ---- Burglary: choose highest expected return inside the jail-risk limit.
   async function doBurglary() {
+    if(!crimeEnabled('burglary'))return false;
     const nerve=cur('nerve')-Math.max(num(S.crimes.keepNerve),resourceFloor('nerve'));
     if (nerve<1 || !resourceTrigger('nerve', 1)) return false;
     const b=await GET('/crimes2/burglary');
+    if(!crimeEnabled('burglary'))return false;
     const cfg=b.config||{};
     const targets=b.session?.scouted_targets||[];
     const open=targets.filter(t=>!t.locked_until || new Date(t.locked_until).getTime()<now());
@@ -4031,15 +4047,15 @@ async function garageApiSweep() {
   // scheduler turn; the earlier five-action inner loop could monopolise the
   // only scheduler and prevent focus/wit/nerve fairness.
   async function doCrimeGroup() {
+    if(!anyCrimeEnabled())return false;
     if(S.scheduler.mode==='xp'){
       if(await doCrimes())return true;
-      if(S.modules.burglary)return doBurglary();
-      return false;
+      return crimeEnabled('burglary')?doBurglary():false;
     }
-    if(S.crimes.mixEnabled && S.modules.burglary && preferredCrimeType()==='burglary'){
-      if(await doBurglary())return true;
-    }
-    return doCrimes();
+    const burglaryFirst=crimeEnabled('burglary')&&S.crimes.mixEnabled&&preferredCrimeType()==='burglary';
+    if(burglaryFirst&&await doBurglary())return true;
+    if(await doCrimes())return true;
+    return !burglaryFirst&&crimeEnabled('burglary')?doBurglary():false;
   }
 
   const MODULE_ORDER = [
@@ -4151,7 +4167,7 @@ async function garageApiSweep() {
     // running successfully. Give ready nerve, focus and wit modules fair
     // access to the single scheduler, without nested multi-action loops.
     const resourceDue=[['crimes','nerve'],['gta','focus'],['heists','wit']].filter(([key,resource])=>{
-      if(!S.modules[key]||at<metric(key).nextAllowed)return false;
+      if(!S.modules[key]||at<metric(key).nextAllowed||(key==='crimes'&&!anyCrimeEnabled()))return false;
       const bar=res(resource),current=Number(bar.current),cap=Number(bar.max);
       if(!Number.isFinite(current)||!Number.isFinite(cap)||cap<=0)return false;
       const threshold=S.scheduler.batchResources
@@ -4254,7 +4270,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.70',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.71',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5881,7 +5897,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.70</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.71</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6014,6 +6030,7 @@ async function garageApiSweep() {
     if(path.startsWith('trading.')){st.lastTradeCheck=0;metric('trading').nextAllowed=0;}
     if(path.startsWith('empire.'))st.lastEmpireCheck=0;
     if(path.startsWith('piracy.'))st.lastPiracyCheck=0;
+    if(path.startsWith('crimes.')||path==='modules.burglary')metric('crimes').nextAllowed=0;
   }
   const cmdModule=(id,name,detail='')=>`<div class="mbx-line"><span>${escapeHtml(name)}
     ${detail?`<small>${escapeHtml(detail)}</small>`:''}</span>
@@ -6091,8 +6108,13 @@ async function garageApiSweep() {
         ${[['arsenal','Arsenal → cash → rank'],['xp','XP first'],['money','Cash first'],['balanced','Balanced'],
           ['progression','Progression'],['custom','Custom']].map(([k,t])=>
           `<option value="${k}" ${S.scheduler.mode===k?'selected':''}>${t}</option>`).join('')}</select></div>`)+
-        cmdSection('XP modules',cmdModule('crimes','Crimes / burglary')+
-          cmdModule('gta','GTA')+cmdModule('heists','Heists')+
+        cmdSection('Crimes (nerve)',cmdModule('crimes','Crimes master switch')+
+          cmdToggle('crimes.pickpocket','Pickpocketing')+
+          cmdToggle('crimes.breakins','Car break-ins')+
+          cmdToggle('crimes.shoplifting','Shoplifting')+
+          cmdToggle('modules.burglary','Burglary')+
+          cmdToggle('crimes.mixEnabled','Rotate enabled crime types','XP strategy selects the best enabled crime instead'))+
+        cmdSection('Other XP modules',cmdModule('gta','GTA')+cmdModule('heists','Heists')+
           cmdModule('gym','Gym')+cmdModule('busting','Jail busts')+
           cmdModule('bosses','Boss fights')+
           cmdModule('jailtime','Jail activities'))+
@@ -6271,7 +6293,7 @@ async function garageApiSweep() {
       renderStatus();renderStats();
     } else if (tab === 'modules') {
       const groups=[
-        ['Core activities', [['crimes','Crimes (including burglary)','Rotate through pickpocketing, car break-ins, shoplifting and burglary'],['gta','GTA','Steal cars using focus'],['heists','Heists','Spend wit on heists'],['gym','Gym','Train when energy is available'],['jailtime','Jail activities','Train and work while in jail'],['bullets','Auto-buy bullets','Buy the biggest available pack when cash exceeds your threshold; respect factory cooldowns']]],
+        ['Core activities', [['crimes','Crimes master switch','Individual crime switches are under Ranking or Crimes settings'],['gta','GTA','Steal cars using focus'],['heists','Heists','Spend wit on heists'],['gym','Gym','Train when energy is available'],['jailtime','Jail activities','Train and work while in jail'],['bullets','Auto-buy bullets','Buy the biggest available pack when cash exceeds your threshold; respect factory cooldowns']]],
         ['Money and items', [['piracy','Piracy','Sell downloaded content for cash; restrict caught risk'],['jobs','Jobs','Eligible criminal jobs'],['empire','Empire','Collect earnings'],['workshop','Workshop','Items first, selected drugs if nothing craftable'],['smuggling','Smuggling','Run profitable deliveries'],['garage','Garage','Lock only 60+ cargo cars, preserve smaller smuggling fallback'],['trading','Drug trading','Travel A ↔ B and trade profitable cargo']]],
         ['Rewards and special', [['dailies','Daily objectives','Claim finished rewards'],['missions','Missions','Claim completed missions'],['mobpass','MOB Pass','Claim earned pass rewards'],['bosses','Bosses','Fight eligible Mob bosses'],['oc','Organised crime','Join and contribute to OCs'],['busting','Jail busting','Help prisoners escape']]],
       ];
@@ -6305,7 +6327,7 @@ async function garageApiSweep() {
         <label class="settings-toggle"><span>Only one bot tab at once</span><input type="checkbox" data-easy="scheduler.singleTab"></label>
         <label class="settings-toggle"><span>Follow the activity being performed</span><input type="checkbox" data-easy="followPage"></label>
         <label class="settings-toggle"><span>Regenerate high, then spend nerve/focus in batches (keep OC wit)</span><input type="checkbox" data-easy="scheduler.batchResources"></label>
-        <label class="settings-toggle"><span>Rotate through all crime types</span><input type="checkbox" data-easy="crimes.mixEnabled"></label>
+        <label class="settings-toggle"><span>Rotate through enabled crime types</span><input type="checkbox" data-easy="crimes.mixEnabled"></label>
         <label class="settings-toggle"><span>Workshop: craft items before drugs</span><input type="checkbox" data-easy="workshop.itemsFirst"></label>
         <label class="settings-toggle"><span>Auto-lock cars with 60+ cargo capacity only</span><input type="checkbox" data-easy="garage.protect"></label>
         <label class="f" for="mbx-easy-bullets-threshold">Auto-buy bullet cash threshold ($) — switch under Core activities</label>
@@ -6468,9 +6490,13 @@ async function garageApiSweep() {
             <div><label class="f">Choose best available crime automatically</label><div class="mini-note">Uses XP or expected cash, depending on your Strategy.</div></div>
             <div class="mini-note">Nerve uses the high/low batch policy from Detailed strategy.</div>
           </div>
-          <div class="tog"><span>Mix pickpocketing, car break-ins, shoplifting and burglary</span><div class="sw" data-b="crimes.mixEnabled"></div></div>
-          <div class="mini-note">Completes one crime type per nerve turn when available, then moves to the next. XP/Money strategy still chooses the best target within that type.</div>
-          <div class="tog"><span>Break into cars</span><div class="sw" data-b="crimes.breakins"></div></div>
+          <div class="tog"><span>Crimes master switch</span><div class="sw" data-b="modules.crimes"></div></div>
+          <div class="tog"><span>Pickpocketing</span><div class="sw" data-b="crimes.pickpocket"></div></div>
+          <div class="tog"><span>Car break-ins</span><div class="sw" data-b="crimes.breakins"></div></div>
+          <div class="tog"><span>Shoplifting</span><div class="sw" data-b="crimes.shoplifting"></div></div>
+          <div class="tog"><span>Burglary</span><div class="sw" data-b="modules.burglary"></div></div>
+          <div class="tog"><span>Rotate enabled crime types</span><div class="sw" data-b="crimes.mixEnabled"></div></div>
+          <div class="mini-note">Master switch must be on. Only enabled crimes are checked or attempted. XP strategy scores enabled crimes by reward; other strategies can rotate enabled types.</div>
           <div class="row2">
             <div><label class="f">Burglary risk limit</label><div class="mini-note">No success cutoff; risk is independently capped.</div></div>
             <div><label class="f">Burglary max jail %</label><input type="number" data-k="burglary.maxJail"></div>
@@ -6786,7 +6812,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.70 loaded — updated defaults for garage, upgrades, smuggling and resource bursts', 'info');
+    log('Mobsteria v2.3.71 loaded — individual crime switches', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
