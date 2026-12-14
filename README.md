@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.68 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.69 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.69:** Locked-only vehicle upgrades use the captured Supply Lines API, independently of visible tabs. All four upgrade types are supported up to level 5. Existing per-upgrade cap and cash reserve are respected; upgrades prioritise lower levels and speed for XP. Unlocking, busy cars and unverified purchases are guarded. Syntax checked and mocked upgrade selection tested; not live-tested.
 
 - **v2.3.68:** Garage now repairs and crushes verified unlocked local cars whenever both costs fit the budget. Removed automatic sales, relocation and unlocked smuggling-reserve exceptions. Existing optional high-capacity auto-lock protection remains. Locked cars are not repaired or crushed by this workflow. No profitability checks; every crushed car must be confirmed at 0% damage. Syntax checked and budget selection tested with mocks; not live-tested.
 
