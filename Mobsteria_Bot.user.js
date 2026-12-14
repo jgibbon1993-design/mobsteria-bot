@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.74
+// @version      2.3.75
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -1487,7 +1487,11 @@
       });
       log('Legacy: opening character Legacy page to read original talents','info');
       if(nav){nav.click();for(let i=0;i<12&&!onLegacyPage();i++){await sleep(250);if(st.challenge||!S.running)throw Error('Legacy navigation interrupted');}}
-      if(!onLegacyPage()){location.assign(LEGACY_PAGE);throw Error('Opening Legacy page; will read after navigation');}
+      if(!onLegacyPage()){
+        // Do not trigger a full-page reload from a ranking turn: repeated
+        // navigation failures could prevent all ranking. Retry on a later turn.
+        throw Error('Legacy page navigation unavailable');
+      }
     }
     for(let i=0;i<20;i++){
       if(st.challenge||!S.running)throw Error('Legacy page read interrupted');
@@ -1542,21 +1546,31 @@
     if(key==='crimes'&&!anyCrimeEnabled())return false;
     if(!resourceTrigger(resource,1))return false;
     const storage=legacyStorageKey();
-    if(!storage)return legacyWait('Character identity unavailable; '+resource+' spending held');
-    if(now()<legacyReadBackoff)return false;
+    if(!storage){
+      legacyWait('Character identity unavailable; continuing normal ranking without a reset');
+      return fn();
+    }
+    const retryKey=storage+'_retry_after';
+    const deferLegacy=reason=>{
+      legacyReadBackoff=now()+120000;
+      GM_setValue(retryKey,legacyReadBackoff);
+      legacyWait(reason+'; continuing normal ranking without a reset');
+    };
+    if(now()<Math.max(legacyReadBackoff,Number(GM_getValue(retryKey,0))||0))return fn();
     let original;
     try{original=await legacyRead();}
     catch(e){
       if(e instanceof AuthError||e instanceof ChallengeError||e instanceof RateLimitError)throw e;
-      legacyReadBackoff=now()+120000;
-      return legacyWait('Original allocation not verified ('+String(e?.message||e).slice(0,160)+'); crimes, GTA and heists held until safe to switch');
+      if(!S.running||st.challenge)return false;
+      deferLegacy('Original allocation not verified ('+String(e?.message||e).slice(0,160)+')');
+      return fn();
     }
     const wanted=legacyPlan(original,speciality);
     if(!wanted){
-      legacyReadBackoff=now()+120000;
-      return legacyWait('Not enough verified Legacy points for level 5 '+speciality+' while preserving capacity; resource spending held');
+      deferLegacy('Not enough verified Legacy points for level 5 '+speciality+' while preserving capacity');
+      return fn();
     }
-    if(wanted[speciality]!==5)return legacyWait('Speciality plan is incomplete; resource spending held');
+    if(wanted[speciality]!==5){deferLegacy('Speciality plan is incomplete');return fn();}
     legacyWaitMessage='';
     if(legacySame(original.talents,wanted)){
       log('Legacy: '+speciality+' level 5 already active; verified '+resource+' burst','info');
@@ -1591,7 +1605,16 @@
         await restoreLegacyIfPending(confirmedCurrent);
       }catch(e){failed=failed||e;}
     }
-    if(failed)throw failed;
+    if(failed){
+      // Only fall back after a confirmed recovery and before any action was attempted.
+      // Never duplicate an uncertain gameplay request or bypass a server hold.
+      if(!confirmedCurrent&&!safeParse(GM_getValue(storage,'null'))&&
+        !(failed instanceof AuthError||failed instanceof ChallengeError||failed instanceof RateLimitError)&&S.running&&!st.challenge){
+        deferLegacy('Temporary speciality failed but original allocation was restored');
+        return fn();
+      }
+      throw failed;
+    }
     return actions>0;
   }
 
@@ -4374,7 +4397,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.74',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.75',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -6001,7 +6024,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.74</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.75</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6918,7 +6941,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.74 loaded — Legacy page allocation fallback', 'info');
+    log('Mobsteria v2.3.75 loaded — Legacy bonus attempt with uninterrupted ranking fallback', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
