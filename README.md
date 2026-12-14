@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.67 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.68 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.68:** Garage now repairs and crushes verified unlocked local cars whenever both costs fit the budget. Removed automatic sales, relocation and unlocked smuggling-reserve exceptions. Existing optional high-capacity auto-lock protection remains. Locked cars are not repaired or crushed by this workflow. No profitability checks; every crushed car must be confirmed at 0% damage. Syntax checked and budget selection tested with mocks; not live-tested.
 
 - **v2.3.67:** Mandatory repair before crushing, including 90–100% damage; no profitability or bullet-price restriction. Locked local cars can be repaired but not crushed. Existing per-car repair budget and cash reserve remain. Fully repaired cars can be processed even when another car is waiting for repair. Old default 45-minute garage interval migrates to 10 minutes. Syntax checked and repair selection tested with mocks; not live-tested.
 
