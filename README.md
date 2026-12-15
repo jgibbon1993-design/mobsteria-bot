@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.75 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.76 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -53,6 +53,8 @@ successful journey, cooldown, insufficient funds, locked city and starting
 outside the route. A live account has not yet been tested.
 
 ## Notable changes
+
+- **v2.3.76:** Use the actual `/legacy/data` endpoint confirmed in the 15 Dec HAR. Recognise Scrap Collector, all ranks and loot prerequisites. Verify the complete original allocation, maximise valid loot spending after the relevant speciality, and restore gateway talents before dependent unlocks. Removed experimental page scraping; previous failed-read retry timer is superseded. Continue ranking normally when setup cannot be verified before a reset. Syntax and simulated round-trip tests passed; live gameplay not tested.
 
 - **v2.3.75:** Attempt the Legacy bonus before resource bursts, but continue normal ranking if the original allocation cannot be read, page navigation fails, or insufficient points are available. Retry after two minutes (persisted across page reloads). Avoid forced reload loops. After a reset, require restoration before fallback; server challenge/auth/rate-limit guards remain authoritative. Syntax checked and mock fallback tests passed; not live-tested.
 
