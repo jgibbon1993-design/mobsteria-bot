@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.76 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.77 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -96,3 +96,7 @@ The HAR contains session information and must **not** be committed or shared pub
 ## Development notes
 
 Update `@version` in both `Mobsteria_Bot.user.js` and `Mobsteria_Bot.meta.js` and verify both raw URLs. Preserve existing user settings. Prefer a testing branch before publishing high-risk gameplay changes. A JavaScript syntax check is not a substitute for a live game integration test.
+
+
+### v2.3.77
+Resource burst fixes: preserve configured thresholds (including zero stop); close burst if no affordable action remains, or yield to another full ready resource and wait for the configured threshold before returning. Release stale predicted refill waits on live readiness, not error backoff. Shared burst loop applies to both verified Legacy and normal fallback ranking. Console diagnostics on by default (filter `Mobsteria 2.3.77`); no raw authentication or request data. Syntax and mock tests only.
