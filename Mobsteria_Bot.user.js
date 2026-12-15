@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.77
+// @version      2.3.78
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -813,13 +813,28 @@
   /* =========================================================
    *  CHARACTER / STATUS
    * ========================================================= */
+  // The API supplies base capacity and signed modifiers separately.
+  // Normalize fresh snapshots once so every scheduler, floor and batch
+  // calculation uses the same effective capacity as the game.
+  function effectiveResourceSnapshot(character){
+    const resources={...character?.resources};
+    for(const [key,raw] of Object.entries(resources)){
+      if(!raw||typeof raw!=='object')continue;
+      const base=Number(raw.max),modifier=Number(raw.max_modifiers??0);
+      if(raw.max==null||!Number.isFinite(base)||!Number.isFinite(modifier)||base+modifier<=0)continue;
+      resources[key]={...raw,base_max:base,max:base+modifier};
+    }
+    return {...character,resources};
+  }
   function resourceReportedRegen(resource) {
     // Exposed resource regeneration varies by game version and active buffs.
     // Unknown fields are ignored; positive observed balances are sampled below.
     for (const field of ['regen_per_minute','regenPerMinute','regeneration_per_minute','regenerationPerMinute','regen_rate_per_minute']) {
       const r=Number(resource?.[field]);if(Number.isFinite(r)&&r>0&&r<50)return r;
     }
-    return 0;
+    const base=Number(resource?.regen_rate),modifier=Number(resource?.regen_modifiers??0);
+    const effective=base+modifier;
+    return resource?.regen_rate!=null&&Number.isFinite(effective)&&effective>0&&effective<50?effective:0;
   }
   function learnResourceRegen(character) {
     const sampleAt=now();
@@ -847,7 +862,7 @@
   }
   async function refreshChar(force) {
     if (!force && now() - st.lastCharAt < 45000 && st.char) return st.char;
-    const latest = await GET('/character-updates');
+    const latest = effectiveResourceSnapshot(await GET('/character-updates'));
     learnResourceRegen(latest);
     st.char = latest;
     // Refreshing live balances also closes a burst when a bar reaches its floor.
@@ -877,7 +892,7 @@
     const at=now();
     if(interval&&debugTimes.has(key)&&at-debugTimes.get(key)<interval)return;
     debugTimes.set(key,at);
-    console.info('[Mobsteria 2.3.77] '+event,{time:new Date(at).toISOString(),...details});
+    console.info('[Mobsteria 2.3.78] '+event,{time:new Date(at).toISOString(),...details});
   }
   const RANK_MODULES=[['crimes','nerve'],['gta','focus'],['heists','wit']];
   function rankReadyState(key,resource,at=now()){
@@ -887,7 +902,8 @@
     const m=metric(key),active=!!(S.scheduler.batchResources&&st.resourceCycles[resource]);
     const enabled=!!S.modules[key]&&(key!=='crimes'||anyCrimeEnabled());
     const valid=Number.isFinite(current)&&Number.isFinite(cap)&&cap>0;
-    return {key,resource,current,cap,floor,target,active,enabled,
+    return {key,resource,current,cap,baseCap:res(resource).base_max??cap,
+      capModifier:Number(res(resource).max_modifiers??0),regen:resourceReportedRegen(res(resource)),floor,target,active,enabled,
       ready:enabled&&valid&&current>floor&&(active||current>=target),
       full:valid&&current>=cap,refillWait:!!m.refillWait,
       backoffMs:Math.max(0,m.nextAllowed-at),errorCount:m.consecutiveErrors||0};
@@ -4431,7 +4447,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.77',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.78',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -6060,7 +6076,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.77</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.78</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6983,7 +6999,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.77 loaded — verified Legacy data endpoint and complete talent catalog', 'info');
+    log('Mobsteria v2.3.78 loaded — verified Legacy data endpoint and complete talent catalog', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
