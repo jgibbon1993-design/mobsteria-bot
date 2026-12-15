@@ -1,14 +1,13 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.75
+// @version      2.3.76
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @grant        unsafeWindow
 // @connect      ntfy.sh
 // @connect      api.mobsteria.com
 // @connect      openrouter.ai
@@ -1373,9 +1372,20 @@
   const LEGACY_SPECIALITY={crimes:'crime_specialist',burglary:'crime_specialist',
     gta:'gta_specialist',heists:'heist_specialist'};
   const LEGACY_CAPACITY=['max_nerve','max_focus','max_wit','max_energy'];
-  const LEGACY_LOOT=[['gta_scavenger',10,3],['gta_loot_styrofoam_cup',5,1],
-    ['gta_loot_stripped_chassis',5,1],['gta_loot_stolen_tools',5,1],
-    ['gta_lucid_rush_powder',15,1],['gta_loot_concrete_mix',5,1]];
+  // Verified /legacy/data catalog, 15 Dec 2026. [key,cost,max,required gateway rank]
+  const LEGACY_LOOT=[['gta_scavenger',10,10,0],['gta_loot_styrofoam_cup',5,1,1],
+    ['gta_loot_scrap',20,1,4],['gta_loot_stripped_chassis',5,1,1],
+    ['gta_loot_stolen_tools',5,1,2],['gta_lucid_rush_powder',15,1,3],
+    ['gta_loot_concrete_mix',5,1,3]];
+  const LEGACY_MAX={crime_specialist:5,gta_specialist:5,heist_specialist:5,
+    max_nerve:20,max_focus:20,max_wit:20,max_energy:20,jail_buster:1,
+    workshop_queue:20,safehouse_builder:15,drug_tolerance:10,
+    ...Object.fromEntries(LEGACY_LOOT.map(([k,c,m])=>[k,m]))};
+  function legacyValidTalents(t){
+    return Object.entries(t).every(([k,v])=>Object.hasOwn(LEGACY_MAX,k)&&
+      Number.isSafeInteger(v)&&v>=0&&v<=LEGACY_MAX[k])&&
+      LEGACY_LOOT.every(([k,c,m,req])=>!t[k]||(t.gta_scavenger||0)>=req);
+  }
   const LEGACY_COST={crime_specialist:3,gta_specialist:3,heist_specialist:3,
     max_nerve:2,max_focus:2,max_wit:2,max_energy:2,jail_buster:10,
     workshop_queue:2,safehouse_builder:1,drug_tolerance:1,
@@ -1401,7 +1411,7 @@
         if(!Object.hasOwn(LEGACY_COST,k)){ok=false;break;}
         talents[k]=v;total+=v*LEGACY_COST[k];
       }
-      if(ok&&total===spent)return {free,spent,talents};
+      if(ok&&total===spent&&legacyValidTalents(talents))return {free,spent,talents};
     }
     return null;
   }
@@ -1409,100 +1419,50 @@
     return !!a&&!!b&&Object.keys({...a,...b}).every(k=>(a[k]||0)===(b[k]||0));
   }
   function legacyPlan(original,speciality){
-    // Retain capacity ranks so changing build cannot intentionally shrink bars.
-    const wanted={};let left=original.free+original.spent;
+    const fixed={};let budget=original.free+original.spent;
     for(const k of LEGACY_CAPACITY)if(original.talents[k]){
-      wanted[k]=original.talents[k];left-=wanted[k]*LEGACY_COST[k];
+      fixed[k]=original.talents[k];budget-=fixed[k]*LEGACY_COST[k];
     }
-    if(left<15)return null;
-    wanted[speciality]=5;left-=15;
-    for(const [k,cost,observedMax] of LEGACY_LOOT){
-      // Respect the highest ranks actually observed in the HAR. No trial
-      // purchases past a verified rank or purchases with insufficient points.
-      const rank=Math.min(observedMax,Math.floor(left/cost));
-      if(rank>0){wanted[k]=rank;left-=rank*cost;}
-    }
-    return wanted;
-  }
-  const LEGACY_PAGE='/game/home/legacy';
-  function onLegacyPage(){return location.pathname.replace(/\/$/,'')===LEGACY_PAGE;}
-  // Read only the current page's rendered component data. Never inspect
-  // tokens, other accounts, or unrelated storage. The result must reconcile
-  // all spent points with the known talent costs and current Legacy level.
-  function legacyPageAllocation(){
-    if(!onLegacyPage())return null;
-    const doc=typeof unsafeWindow!=='undefined'?unsafeWindow.document:document;
-    const expected=Number(st.char?.legacyLevel);
-    if(!Number.isSafeInteger(expected)||expected<0)return null;
-    const found=new Map(),seen=new WeakSet();
-    let remaining=12000;
-    function inspect(v,depth){
-      if(!v||typeof v!=='object'||depth>7||remaining--<=0||seen.has(v))return;
-      seen.add(v);
-      const a=legacyAllocation(v);
-      if(a&&a.free+a.spent===expected){
-        const signature=JSON.stringify([a.free,a.spent,Object.entries(a.talents).sort()]);
-        found.set(signature,a);
-      }
-      for(const k of Object.keys(v).slice(0,150)){
-        if(/^(?:alternate|return|child|sibling|stateNode|_owner|_store|ref|token|auth|password|cookie|authorization)$/i.test(k))continue;
-        let p;try{p=Object.getOwnPropertyDescriptor(v,k);}catch{continue;}
-        if(p&&'value' in p)inspect(p.value,depth+1);
-      }
-    }
-    try{
-      const nodes=[...doc.querySelectorAll('main,main *,[role="main"],[role="main"] *')].slice(0,2500);
-      if(!nodes.length)nodes.push(...[...doc.body.querySelectorAll('*')].slice(0,2500));
-      const fibers=new Set();
-      for(const el of nodes){
-        if(el.closest('#mbx'))continue;
-        for(const k of Object.keys(el)){
-          if(k.startsWith('__reactProps$'))inspect(el[k],0);
-          if(!k.startsWith('__reactFiber$'))continue;
-          let f=el[k];
-          for(let depth=0;f&&depth<16;depth++,f=f.return){
-            if(fibers.has(f))break;fibers.add(f);
-            inspect(f.memoizedProps,0);inspect(f.memoizedState,0);
-          }
+    if(budget<15)return null;
+    fixed[speciality]=5;budget-=15;
+    // Maximize spent points; preserve existing unlocks on ties.
+    let best=null,bestSpent=-1,bestPreserved=-1,bestUnlocks=-1,bestGateway=-1;
+    const unlocks=LEGACY_LOOT.slice(1);
+    for(let gateway=0;gateway<=LEGACY_MAX.gta_scavenger;gateway++){
+      for(let mask=0;mask<(1<<unlocks.length);mask++){
+        const loot={};let spent=gateway*LEGACY_COST.gta_scavenger,preserved=Math.min(gateway,original.talents.gta_scavenger||0),count=0,valid=true;
+        if(gateway)loot.gta_scavenger=gateway;
+        for(let i=0;i<unlocks.length;i++)if(mask&(1<<i)){
+          const [k,cost,max,req]=unlocks[i];
+          if(gateway<req){valid=false;break;}
+          loot[k]=1;spent+=cost;count++;preserved+=(original.talents[k]||0)>0?1:0;
         }
-        if(remaining<=0)break;
+        if(!valid||spent>budget)continue;
+        if(spent>bestSpent||(spent===bestSpent&&(preserved>bestPreserved||
+          (preserved===bestPreserved&&(count>bestUnlocks||
+          (count===bestUnlocks&&gateway>bestGateway)))))){
+          best=loot;bestSpent=spent;bestPreserved=preserved;bestUnlocks=count;bestGateway=gateway;
+        }
       }
-    }catch{return null;}
-    return found.size===1?[...found.values()][0]:null;
+    }
+    return best?{...fixed,...best}:null;
   }
   async function legacyRead(){
-    // Prefer an authoritative JSON read if the game supports it.
-    try{
-      const a=legacyAllocation(await GET('/legacy'));
-      if(a)return a;
-    }catch(e){
-      if(e instanceof AuthError||e instanceof ChallengeError||e instanceof RateLimitError)throw e;
-    }
-    if(!onLegacyPage()){
-      const nav=[...document.querySelectorAll('a[href],button,[role="button"]')].find(el=>{
-        if(el.closest('#mbx')||el.offsetParent===null)return false;
-        const href=el.getAttribute('href');
-        if(href){try{return new URL(href,location.href).pathname.replace(/\/$/,'')===LEGACY_PAGE;}catch{return false;}}
-        return /^legacy$/i.test(el.textContent.trim());
-      });
-      log('Legacy: opening character Legacy page to read original talents','info');
-      if(nav){nav.click();for(let i=0;i<12&&!onLegacyPage();i++){await sleep(250);if(st.challenge||!S.running)throw Error('Legacy navigation interrupted');}}
-      if(!onLegacyPage()){
-        // Do not trigger a full-page reload from a ranking turn: repeated
-        // navigation failures could prevent all ranking. Retry on a later turn.
-        throw Error('Legacy page navigation unavailable');
-      }
-    }
-    for(let i=0;i<20;i++){
-      if(st.challenge||!S.running)throw Error('Legacy page read interrupted');
-      const a=legacyPageAllocation();
-      if(a)return a;
-      await sleep(300);
-    }
-    throw Error('Legacy page loaded but complete talent allocation could not be verified; no reset performed');
+    const data=await GET('/legacy/data');
+    const a=legacyAllocation(data);
+    if(!a||!Number.isSafeInteger(data?.legacy_level)||a.free+a.spent!==data.legacy_level)
+      throw Error('Legacy data allocation or point total could not be verified');
+    const catalog=data.available_talents;
+    if(!catalog||Object.keys(LEGACY_MAX).some(k=>catalog[k]?.cost_per_point!==LEGACY_COST[k]||
+      catalog[k]?.max_points!==LEGACY_MAX[k]))throw Error('Legacy talent catalog changed');
+    for(const [k,c,m,req] of LEGACY_LOOT)if(req&&
+      (catalog[k]?.requires_talent!=='gta_scavenger'||catalog[k]?.requires_level!==req))
+      throw Error('Legacy loot prerequisites changed');
+    return a;
   }
   async function legacyApply(wanted,current){
     const total=current.free+current.spent;
+    if(!legacyValidTalents(wanted)||Object.entries(wanted).reduce((n,[k,v])=>n+LEGACY_COST[k]*v,0)>total)throw Error('Invalid Legacy allocation plan');
     if(legacySame(current.talents,wanted))return current;
     let next=current;
     if(Object.entries(current.talents).some(([k,v])=>v>(wanted[k]||0))){
@@ -1511,7 +1471,8 @@
       if(reply?.success!==true||!next||next.spent!==0||next.free!==total)
         throw Error('Legacy reset not confirmed');
     }
-    for(const [talent_key,rank] of Object.entries(wanted)){
+    // Restore gateway first regardless of original object ordering.
+    for(const [talent_key,rank] of Object.entries(wanted).sort(([a],[b])=>Number(b==='gta_scavenger')-Number(a==='gta_scavenger'))){
       for(let i=next.talents[talent_key]||0;i<rank;i++){
         if(next.free<LEGACY_COST[talent_key])throw Error('Legacy budget changed');
         const reply=await POST('/legacy/spend-points',{talent_key,points:1});
@@ -1532,7 +1493,7 @@
     if(!pending)return;
     if(!pending.original?.talents||!Number.isSafeInteger(pending.original.spent))
       throw Error('Saved Legacy allocation invalid; manual review required');
-    const current=confirmedCurrent||await legacyRead();
+    const current=await legacyRead();
     const restored=await legacyApply(pending.original.talents,current);
     if(!legacySame(restored.talents,pending.original.talents)||restored.spent!==pending.original.spent)
       throw Error('Original Legacy allocation not verified; recovery retained');
@@ -1550,7 +1511,7 @@
       legacyWait('Character identity unavailable; continuing normal ranking without a reset');
       return fn();
     }
-    const retryKey=storage+'_retry_after';
+    const retryKey=storage+'_retry_after_v2376';
     const deferLegacy=reason=>{
       legacyReadBackoff=now()+120000;
       GM_setValue(retryKey,legacyReadBackoff);
@@ -4397,7 +4358,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.75',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.76',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -6024,7 +5985,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.75</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.76</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6941,7 +6902,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.75 loaded — Legacy bonus attempt with uninterrupted ranking fallback', 'info');
+    log('Mobsteria v2.3.76 loaded — verified Legacy data endpoint and complete talent catalog', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
