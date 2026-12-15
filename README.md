@@ -1,6 +1,6 @@
 # Mobsteria Bot — MOB COMMAND
 
-**Latest published build: v2.3.77 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
+**Latest published build: v2.3.78 (14 December 2026).** Experimental: JavaScript syntax checked, but new HAR-derived gameplay flows have not yet been tested on a live account. Observe the first run before leaving it unattended.
 
 ## Install / update
 
@@ -100,3 +100,7 @@ Update `@version` in both `Mobsteria_Bot.user.js` and `Mobsteria_Bot.meta.js` an
 
 ### v2.3.77
 Resource burst fixes: preserve configured thresholds (including zero stop); close burst if no affordable action remains, or yield to another full ready resource and wait for the configured threshold before returning. Release stale predicted refill waits on live readiness, not error backoff. Shared burst loop applies to both verified Legacy and normal fallback ranking. Console diagnostics on by default (filter `Mobsteria 2.3.77`); no raw authentication or request data. Syntax and mock tests only.
+
+
+### v2.3.78
+Fix base-capacity vs effective-capacity mismatch revealed by 15 Dec diagnostics. Use `max + max_modifiers` from every fresh character snapshot for all resource calculations and use `regen_rate + regen_modifiers` when no explicit effective regeneration field exists. Preserve configured thresholds, floors and OC reserves. Console reports base cap, modifier, effective cap and regeneration. Syntax and simulated capacity tests passed; live gameplay untested.
