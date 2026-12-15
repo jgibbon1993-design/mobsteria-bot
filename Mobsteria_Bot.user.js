@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.76
+// @version      2.3.77
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -130,6 +130,7 @@
       witStartPct: 80,
       witReserve: 35,
       alternateResources: false,
+      consoleDiagnostics: true,
       mode: 'arsenal', // arsenal | balanced | xp | money | progression | custom
       singleTab: true, // Prevent duplicate action loops in the same browser profile
       emptyBackoffMs: 5000,
@@ -419,6 +420,13 @@
     GM_setValue(STORE_KEY,JSON.stringify(S));
     GM_setValue('mbx_v2370_recent_defaults',true);
   }
+  if(!GM_getValue('mbx_v2377_resource_diagnostics',false)){
+    S.scheduler.batchResources=true;
+    S.scheduler.consoleDiagnostics=true;
+    normaliseResourceSettings();
+    GM_setValue(STORE_KEY,JSON.stringify(S));
+    GM_setValue('mbx_v2377_resource_diagnostics',true);
+  }
   function save() { GM_setValue(STORE_KEY, JSON.stringify(S)); }
   function safeParse(s) { try { return JSON.parse(s); } catch { return null; } }
 
@@ -576,7 +584,7 @@
         lastError: String(prev.lastError || '').slice(0, 180),
         lastErrorAt: Number(prev.lastErrorAt) || 0,
         totalMs: Number(prev.totalMs) || 0,
-        nextAllowed: 0, consecutiveErrors: 0,
+        nextAllowed: 0, consecutiveErrors: 0, refillWait: false,
         lastCheckAt: 0, // Runtime fairness: an uninspected activity cannot be starved.
       };
     }
@@ -650,6 +658,7 @@
     m.lastCheckAt = now();
     m.checks += 1;
     m.totalMs += Math.max(0, Math.round(elapsedMs || 0));
+    m.refillWait=false;
     if (event === 'action') {
       m.actions += 1;
       m.lastSuccess = now();
@@ -669,7 +678,16 @@
     } else {
       m.consecutiveErrors = 0;
       m.nextAllowed = now() + Math.max(Number(S.scheduler.emptyBackoffMs)||5000, idleModuleDelay(key));
+      const resource=MODULE_RESOURCE[key];
+      if(RANK_MODULES.some(([k])=>k===key)&&resource){
+        const r=rankReadyState(key,resource);
+        m.refillWait=!!(S.scheduler.batchResources&&r.enabled&&!r.active&&r.cap>0&&r.current<r.target);
+      }
     }
+    if(RANK_MODULES.some(([k])=>k===key))rankDebug('rank module result',{
+      ...rankReadyState(key,MODULE_RESOURCE[key]),event,elapsedMs:Math.round(elapsedMs||0),
+      error:event==='error'?String(error?.name||'Error'):undefined
+    },event==='action'?0:15000,'result:'+key+':'+event);
     telemetryDirty = true;
   }
 
@@ -838,6 +856,7 @@
       if (num(latest?.resources?.[k]?.current) <= resourceFloor(k)) st.resourceCycles[k]=false;
     }
     st.lastCharAt = now();
+    rankWakeRefilled();
     st.lastHealthyAt = now();
     renderStatus();
     return st.char;
@@ -852,6 +871,64 @@
    */
   const RESOURCE_ORDER = ['nerve', 'focus', 'wit', 'energy'];
   const MODULE_RESOURCE = {crimes:'nerve', burglary:'nerve', gta:'focus', heists:'wit', gym:'energy'};
+  const debugTimes=new Map();
+  function rankDebug(event,details={},interval=0,key=event){
+    if(S.scheduler.consoleDiagnostics===false)return;
+    const at=now();
+    if(interval&&debugTimes.has(key)&&at-debugTimes.get(key)<interval)return;
+    debugTimes.set(key,at);
+    console.info('[Mobsteria 2.3.77] '+event,{time:new Date(at).toISOString(),...details});
+  }
+  const RANK_MODULES=[['crimes','nerve'],['gta','focus'],['heists','wit']];
+  function rankReadyState(key,resource,at=now()){
+    const current=Number(res(resource).current),cap=Number(res(resource).max);
+    const floor=Math.max(resource==='nerve'?num(S.crimes.keepNerve):0,resourceFloor(resource));
+    const target=cap>0?Math.ceil(cap*(S.scheduler.batchResources?resourceStartPct(resource):85)/100):null;
+    const m=metric(key),active=!!(S.scheduler.batchResources&&st.resourceCycles[resource]);
+    const enabled=!!S.modules[key]&&(key!=='crimes'||anyCrimeEnabled());
+    const valid=Number.isFinite(current)&&Number.isFinite(cap)&&cap>0;
+    return {key,resource,current,cap,floor,target,active,enabled,
+      ready:enabled&&valid&&current>floor&&(active||current>=target),
+      full:valid&&current>=cap,refillWait:!!m.refillWait,
+      backoffMs:Math.max(0,m.nextAllowed-at),errorCount:m.consecutiveErrors||0};
+  }
+  function rankWakeRefilled(at=now()){
+    for(const [key,resource] of RANK_MODULES){
+      const r=rankReadyState(key,resource,at),m=metric(key);
+      if(r.ready&&m.refillWait&&!m.consecutiveErrors){
+        m.refillWait=false;m.nextAllowed=0;
+        rankDebug('refill timer released',r);
+      }
+    }
+  }
+  function rankFullCompetitor(resource,at=now()){
+    return RANK_MODULES.map(([k,r])=>rankReadyState(k,r,at))
+      .find(r=>r.resource!==resource&&r.ready&&r.full&&r.backoffMs===0);
+  }
+  function rankCloseBurst(key,resource,reason){
+    if(S.scheduler.batchResources)st.resourceCycles[resource]=false;
+    rankDebug('burst closed',{...rankReadyState(key,resource),reason},5000,'close:'+key+':'+reason);
+  }
+  async function rankSpendBurst(key,resource,fn){
+    let actions=0,noSpend=0;
+    for(let i=0;i<20&&S.running&&!st.challenge&&!isJailed()&&!isHospital()&&ownLease();i++){
+      const before=cur(resource);
+      if(i>0&&!resourceTrigger(resource,1)){rankCloseBurst(key,resource,'floor reached');break;}
+      if(!await fn()){rankCloseBurst(key,resource,'no eligible affordable action');break;}
+      actions++;
+      if(actions>1)st.stats.actions++;
+      await refreshChar(true);
+      const after=cur(resource);
+      rankDebug('resource action',{module:key,resource,before,after,actionNumber:actions});
+      noSpend=after>=before?noSpend+1:0;
+      if(after<=rankReadyState(key,resource).floor){rankCloseBurst(key,resource,'floor reached');break;}
+      if(noSpend>=3){rankCloseBurst(key,resource,'no net resource consumption after three actions');break;}
+      const competitor=rankFullCompetitor(resource);
+      if(competitor){rankCloseBurst(key,resource,'yield to full '+competitor.resource);break;}
+      if(!S.scheduler.batchResources||!st.resourceCycles[resource])break;
+    }
+    return actions>0;
+  }
   function resourceStartPct(k) {
     if(k==='nerve')return S.scheduler.nerveStartPct;
     if(k==='focus')return S.scheduler.focusStartPct;
@@ -1500,42 +1577,50 @@
     GM_setValue(key,'null');
     st.lastCharAt=0;
     log('Legacy: original allocation restored','good');
+    rankDebug('Legacy restored',{free:restored.free,spent:restored.spent,talents:restored.talents});
   }
   async function runWithLegacy(key,fn){
     const speciality=LEGACY_SPECIALITY[key],resource=MODULE_RESOURCE[key];
     if(!speciality)return fn();
     if(key==='crimes'&&!anyCrimeEnabled())return false;
-    if(!resourceTrigger(resource,1))return false;
+    if(!resourceTrigger(resource,1)){
+      rankDebug('resource not ready',rankReadyState(key,resource),15000,'not-ready:'+key);
+      return false;
+    }
+    rankDebug('Legacy burst requested',rankReadyState(key,resource));
+    const spend=()=>rankSpendBurst(key,resource,fn);
     const storage=legacyStorageKey();
     if(!storage){
       legacyWait('Character identity unavailable; continuing normal ranking without a reset');
-      return fn();
+      return spend();
     }
     const retryKey=storage+'_retry_after_v2376';
     const deferLegacy=reason=>{
       legacyReadBackoff=now()+120000;
       GM_setValue(retryKey,legacyReadBackoff);
       legacyWait(reason+'; continuing normal ranking without a reset');
+      rankDebug('Legacy fallback',{module:key,reason:String(reason).slice(0,200)},15000,'legacy-fallback:'+key);
     };
-    if(now()<Math.max(legacyReadBackoff,Number(GM_getValue(retryKey,0))||0))return fn();
+    if(now()<Math.max(legacyReadBackoff,Number(GM_getValue(retryKey,0))||0))return spend();
     let original;
     try{original=await legacyRead();}
     catch(e){
       if(e instanceof AuthError||e instanceof ChallengeError||e instanceof RateLimitError)throw e;
       if(!S.running||st.challenge)return false;
       deferLegacy('Original allocation not verified ('+String(e?.message||e).slice(0,160)+')');
-      return fn();
+      return spend();
     }
     const wanted=legacyPlan(original,speciality);
+    rankDebug('Legacy allocation read',{module:key,free:original.free,spent:original.spent,original:original.talents,planned:wanted});
     if(!wanted){
       deferLegacy('Not enough verified Legacy points for level 5 '+speciality+' while preserving capacity');
-      return fn();
+      return spend();
     }
-    if(wanted[speciality]!==5){deferLegacy('Speciality plan is incomplete');return fn();}
+    if(wanted[speciality]!==5){deferLegacy('Speciality plan is incomplete');return spend();}
     legacyWaitMessage='';
     if(legacySame(original.talents,wanted)){
       log('Legacy: '+speciality+' level 5 already active; verified '+resource+' burst','info');
-      return fn();
+      return spend();
     }
     GM_setValue(storage,JSON.stringify({original,at:now()}));
     let actions=0,failed=null,confirmedCurrent=null;
@@ -1544,17 +1629,11 @@
       if(!legacySame(applied?.talents,wanted)||applied?.talents?.[speciality]!==5)
         throw Error('Speciality and GTA loot allocation not confirmed; no resource spending');
       confirmedCurrent=applied;
+      rankDebug('Legacy speciality verified',{module:key,level:applied.talents[speciality],free:applied.free,spent:applied.spent});
       log('Legacy: '+speciality+' level 5 plus GTA loot for '+resource+' burst','good');
       await refreshChar(true);
-      for(let i=0;i<20&&S.running&&!st.challenge&&!isJailed()&&!isHospital()&&ownLease();i++){
-        if(!await fn())break;
-        actions++;
-        if(actions>1)st.stats.actions++;
-        await refreshChar(true);
-        if(cur(resource)<=resourceFloor(resource))break;
-        if(S.scheduler.batchResources&&!st.resourceCycles[resource])break;
-      }
-    }catch(e){failed=e;}
+      actions=await spend()?1:0;
+    }catch(e){failed=e;rankDebug('Legacy burst error',{module:key,error:String(e?.name||'Error'),stage:confirmedCurrent?'spend':'setup'});}
     // Server challenge/auth/rate-limit stops take precedence. The account-
     // scoped snapshot is recovered before any later normal scheduler action.
     if(!(failed instanceof AuthError||failed instanceof ChallengeError||failed instanceof RateLimitError)&&!st.challenge){
@@ -1572,7 +1651,7 @@
       if(!confirmedCurrent&&!safeParse(GM_getValue(storage,'null'))&&
         !(failed instanceof AuthError||failed instanceof ChallengeError||failed instanceof RateLimitError)&&S.running&&!st.challenge){
         deferLegacy('Temporary speciality failed but original allocation was restored');
-        return fn();
+        return spend();
       }
       throw failed;
     }
@@ -1585,7 +1664,7 @@
     if (focus < 1 || !resourceTrigger('focus', 1)) return false;
     const data = await GET('/gtas');
     const list=(data.gtas||[]).filter(g=>g.is_unlocked && num(g.cost)>0 && num(g.cost)<=focus-resourceFloor('focus'));
-    if (!list.length) return false;
+    if (!list.length){rankDebug('GTA skipped: no affordable unlocked option',{focus,floor:resourceFloor('focus'),listed:Array.isArray(data.gtas)?data.gtas.length:0,options:(data.gtas||[]).slice(0,20).map(g=>({name:g.name,unlocked:!!g.is_unlocked,cost:num(g.cost)}))},15000);return false;}
     const choices=list.map(g=>({kind:'gta',id:'gta:'+g.id,data:g,cost:num(g.cost),name:g.name,url:`/gtas/${g.id}`}));
     const ranked=rankChoices(choices);
     let chosen=ranked[0];
@@ -1593,9 +1672,10 @@
       const unfinished=ranked.filter(c=>!c.data.progress?.is_completed).sort((a,b)=>num(b.data.id)-num(a.data.id));
       if (unfinished.length) chosen=unfinished[0];
     }
-    if (!chosen || !Number.isFinite(chosen.rating.score)) return false;
+    if (!chosen || !Number.isFinite(chosen.rating.score)){rankDebug('GTA skipped: no finite reward score',{focus,eligible:list.length},15000);return false;}
     const pick=chosen.data;
     const reps=randomBatchCount(Math.floor((focus-resourceFloor('focus'))/num(pick.cost)),focus,num(res('focus').max),num(pick.cost),'focus');
+    rankDebug('GTA selected',{name:pick.name,focus,cost:num(pick.cost),reps,floor:resourceFloor('focus')});
     let r;
     if (reps>1) {
       r=await POST(`/gtas/${pick.id}/commit-max`,{reps,_meta:meta()});
@@ -4254,22 +4334,15 @@ async function garageApiSweep() {
     // Every spendable resource deserves a turn, even when crimes are already
     // running successfully. Give ready nerve, focus and wit modules fair
     // access to the single scheduler, without nested multi-action loops.
-    const resourceDue=[['crimes','nerve'],['gta','focus'],['heists','wit']].filter(([key,resource])=>{
-      if(!S.modules[key]||at<metric(key).nextAllowed||(key==='crimes'&&!anyCrimeEnabled()))return false;
-      const bar=res(resource),current=Number(bar.current),cap=Number(bar.max);
-      if(!Number.isFinite(current)||!Number.isFinite(cap)||cap<=0)return false;
-      const threshold=S.scheduler.batchResources
-        ?Math.ceil(cap*resourceStartPct(resource)/100):Math.ceil(cap*.85);
-      return current>=threshold && current>resourceFloor(resource);
-    }).sort(([ak,ar],[bk,br])=>{
-      // The oldest last-check wins among ready resources. This prevents a
-      // regenerating full nerve bar from continually beating GTA/heists.
-      const age=Number(metric(ak).lastCheckAt||0)-Number(metric(bk).lastCheckAt||0);
-      if(age!==0)return age;
-      return Number(res(br).current)/Number(res(br).max)-
-        Number(res(ar).current)/Number(res(ar).max);
-    });
-    if(resourceDue.length)raise(resourceDue[0][0]);
+    rankWakeRefilled(at);
+    const resources=RANK_MODULES.map(([key,resource])=>rankReadyState(key,resource,at));
+    const resourceDue=resources.filter(r=>r.ready&&r.backoffMs===0)
+      .sort((a,b)=>Number(b.full)-Number(a.full)||
+        Number(metric(a.key).lastCheckAt||0)-Number(metric(b.key).lastCheckAt||0)||
+        b.current/b.cap-a.current/a.cap);
+    for(const r of resourceDue.slice().reverse())raise(r.key);
+    rankDebug('scheduler decision',{resources,readyOrder:resourceDue.map(r=>r.key),
+      mode:S.scheduler.mode,batch:S.scheduler.batchResources},15000,'scheduler');
     // Never make a crew wait behind routine work when an OC is active or
     // preparing a contribution. An actual OC cooldown still wins.
     if(S.modules.oc && (st.ocPhase==='active' || st.ocPhase==='planning') &&
@@ -4358,7 +4431,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.76',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.77',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5498,8 +5571,10 @@ async function garageApiSweep() {
   }
 
   async function tick() {
-    if (!S.running || st.busy || st.challenge || now() < st.nextAction) return;
-    if (!canRunTab()) { st.otherTab = true; renderStatus(); return; }
+    if (!S.running || st.busy || st.challenge || now() < st.nextAction){
+      rankDebug('scheduler waiting',{running:S.running,busy:st.busy,challenge:!!st.challenge,nextCheckMs:Math.max(0,st.nextAction-now()),module:st.activeModule||null},30000);return;
+    }
+    if (!canRunTab()) { st.otherTab = true;rankDebug('scheduler waiting: another tab owns session',{},30000); renderStatus(); return; }
     st.otherTab = false;
     st.busy = true;
     st.tickStart = now();
@@ -5985,7 +6060,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.76</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.77</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6113,6 +6188,11 @@ async function garageApiSweep() {
     const names=path.split('.'),name=names.pop(),target=names.reduce((v,k)=>v?.[k],S);
     if(!target||!Object.prototype.hasOwnProperty.call(target,name))return;
     target[name]=value;save();st.nextAction=0;
+    if(path.startsWith('scheduler.')&&/(StartPct|StopPct|witReserve|batchResources)$/.test(path)){
+      normaliseResourceSettings();st.resourceCycles={nerve:false,focus:false,wit:false};st.resourceTargets={};
+      for(const [key] of RANK_MODULES){const m=metric(key);if(!m.consecutiveErrors){m.nextAllowed=0;m.refillWait=false;}}
+      save();
+    }
     if(path.startsWith('bullets.')){st.nextBulletCheckAt=0;metric('bullets').nextAllowed=0;}
     if(path.startsWith('garage.'))st.lastGarageCheck=0;
     if(path.startsWith('trading.')){st.lastTradeCheck=0;metric('trading').nextAllowed=0;}
@@ -6722,6 +6802,7 @@ async function garageApiSweep() {
             <div><label class="f">Delay min (ms)</label><input type="number" min="250" data-k="delays.min"></div>
             <div><label class="f">Delay max (ms)</label><input type="number" min="250" data-k="delays.max"></div>
           </div>
+          <div class="tog"><span>Ranking and Legacy console diagnostics</span><div class="sw" data-b="scheduler.consoleDiagnostics"></div></div>
           <label class="f">Minimum gap between API requests (ms)</label><input type="number" min="250" max="3000" step="50" data-k="pacing.requestGapMs">
           <div class="mini-note">Reduces rapid request bursts and respects Retry-After rate limits. Does not imitate trusted human cursor events or guarantee protection from bot detection.</div>
           <label class="f">NTFY topic (phone alerts)</label><input type="text" data-k="ntfyTopic" placeholder="e.g. kyle-mobbot">`),
@@ -6902,7 +6983,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.76 loaded — verified Legacy data endpoint and complete talent catalog', 'info');
+    log('Mobsteria v2.3.77 loaded — verified Legacy data endpoint and complete talent catalog', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
