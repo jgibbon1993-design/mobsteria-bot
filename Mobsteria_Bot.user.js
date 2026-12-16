@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.78
+// @version      2.3.79
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -10,7 +10,6 @@
 // @grant        GM_setValue
 // @connect      ntfy.sh
 // @connect      api.mobsteria.com
-// @connect      openrouter.ai
 // @connect      generativelanguage.googleapis.com
 // @updateURL    https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.meta.js
 // @downloadURL  https://raw.githubusercontent.com/jgibbon1993-design/mobsteria-bot/main/Mobsteria_Bot.user.js
@@ -4526,12 +4525,6 @@ async function garageApiSweep() {
 
   // Experimental photographic category solver; API key is stored locally.
   const GEMINI_KEY_STORE='mbx_gemini_photo_key_local';
-  const QWEN_KEY_STORE='mbx_qwen_vision_key_local';
-  const QWEN_ENABLED_STORE='mbx_qwen_vision_backup_enabled';
-  const QWEN_MODEL_STORE='mbx_qwen_vision_model';
-  const QWEN_MODELS=['google/gemma-4-31b-it:free','google/gemma-4-26b-a4b-it:free','qwen/qwen3-vl-32b-instruct','qwen/qwen3-vl-235b-a22b-instruct'];
-  const QWEN_DEFAULT_MODEL='google/gemma-4-31b-it:free';
-  const QWEN_URL='https://openrouter.ai/api/v1/chat/completions';
   const GEMINI_MODEL='gemini-3.6-flash';
   const GEMINI_FALLBACK_MODEL='gemini-3.5-flash-lite';
   const photoRetryAfter=new Map();
@@ -4583,81 +4576,6 @@ async function garageApiSweep() {
         resolve({data:btoa(binary),mimeType});},onerror:()=>reject(new Error('Tile download failed')),
       ontimeout:()=>reject(new Error('Tile download timed out'))}));
   }
-  // Whole-grid vision backup. Eight images, original question, one AI request.
-  function qwenVisionRequest(key,url,method='POST',payload=null){
-    return new Promise((resolve,reject)=>GM_xmlhttpRequest({
-      method,url,timeout:50000,
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
-      ...(payload?{data:JSON.stringify(payload)}:{}),
-      onload:r=>{
-        let data={};
-        try{data=JSON.parse(r.responseText||'{}')}catch{
-          return reject(new Error('OpenRouter HTTP '+r.status+' returned non-JSON response'));
-        }
-        if(r.status<200||r.status>=300){
-          const reason=String(data?.error?.message||data?.message||'request rejected')
-            .replaceAll(key,'[redacted]').slice(0,160);
-          const err=new Error('OpenRouter HTTP '+r.status+': '+reason);
-          err.status=r.status;err.transient=[408,429,500,502,503,504].includes(r.status);
-          return reject(err);
-        }
-        resolve(data);
-      },
-      onerror:()=>{const err=new Error('OpenRouter network error via browser route');err.transient=true;reject(err);},
-      ontimeout:()=>{const err=new Error('OpenRouter vision timed out');err.transient=true;reject(err);}
-    }));
-  }
-  async function classifyPhotoWithOpenRouter(question,tiles){
-    const key=String(GM_getValue(QWEN_KEY_STORE,'')||'').trim();
-    if(!key)throw new Error('OpenRouter backup API key not configured');
-    if(tiles.length!==8)throw new Error('Not a complete eight-photo puzzle');
-    const savedModel=String(GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)||QWEN_DEFAULT_MODEL);
-    const model=QWEN_MODELS.includes(savedModel)?savedModel:QWEN_DEFAULT_MODEL;
-    const images=await Promise.all(tiles.map(t=>photoImageBase64(t.img.currentSrc||t.img.src)));
-    const prompt='Read and understand this exact image-selection question: '+JSON.stringify(String(question))+
-      '. Study the following eight separate photographs in order. For EACH photograph decide '+
-      'whether a person following that EXACT question would SELECT it, including NOT, EXCEPT, ONLY, '+
-      'and other negations. Reply with ONLY a JSON object of the form {"selections":[b1,b2,b3,b4,b5,b6,b7,b8]} '+
-      'containing exactly eight booleans in photograph order; true means select and false means do not select. '+
-      'Never guess on unclear questions or photos.';
-    const content=[{type:'text',text:prompt}];
-    for(let i=0;i<images.length;i++){
-      content.push({type:'text',text:'Photograph '+(i+1)+' of 8'});
-      content.push({type:'image_url',image_url:{
-        url:'data:'+images[i].mimeType+';base64,'+images[i].data
-      }});
-    }
-    // Free models share busy pools and often return 429/5xx. Try the chosen model,
-    // then the other free models, before giving up. A paid model is never mixed in.
-    const candidates=[model,...(model.endsWith(':free')?QWEN_MODELS.filter(m=>m!==model&&m.endsWith(':free')):[])];
-    let reply=null,usedModel=model,lastErr=null;
-    for(const candidate of candidates){
-      try{
-        reply=await qwenVisionRequest(key,QWEN_URL,'POST',{model:candidate,max_tokens:250,temperature:0,
-          messages:[{role:'user',content}]});
-        usedModel=candidate;lastErr=null;break;
-      }catch(err){
-        lastErr=err;
-        if(!err.transient)throw err;
-        log('OpenRouter '+candidate+' unavailable ('+String(err.message).slice(0,90)+'); trying next free model','warn');
-      }
-    }
-    if(!reply)throw lastErr||new Error('OpenRouter returned no reply');
-    const message=reply?.choices?.[0]?.message;
-    if(typeof message?.content!=='string')throw new Error('OpenRouter returned no classification text');
-    let parsed;try{
-      const raw=message.content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
-      parsed=JSON.parse(raw);
-    }catch{throw new Error('OpenRouter returned invalid JSON');}
-    const selections=parsed?.selections;
-    if(!Array.isArray(selections)||selections.length!==8||selections.some(v=>typeof v!=='boolean'))
-      throw new Error('OpenRouter did not return eight boolean selections');
-    const chosen=selections.flatMap((v,i)=>v?[tiles[i].index]:[]);
-    if(!chosen.length||chosen.length===8)
-      throw new Error('OpenRouter classification ambiguous (all or no tiles); manual verification required');
-    log('OpenRouter vision '+usedModel+' classified eight tiles ('+chosen.length+' selected)','good');
-    return chosen;
-  }
     function geminiApiRequest(url,key,payload){
     return new Promise((resolve,reject)=>GM_xmlhttpRequest({
       method:payload?'POST':'GET',url,timeout:55000,
@@ -4685,83 +4603,90 @@ async function garageApiSweep() {
       onerror:()=>reject(new Error('Gemini network error using Firefox proxy route'))
     }));
   }
+
+  // Single photo solver: Google Gemini, whole grid. Each request makes the model
+  // describe every photo first, then decide. Three independent requests vote
+  // tile-by-tile (strict majority) before any click is made.
+  const GEMINI_URL='https://generativelanguage.googleapis.com/v1beta/interactions';
+  async function geminiPhotoPass(apiKey,input){
+    let lastError=null;
+    for(const model of [GEMINI_MODEL,GEMINI_FALLBACK_MODEL]){
+      for(let attempt=0;attempt<2;attempt++){
+        if(attempt)await sleep(1300+Math.floor(Math.random()*750));
+        try{
+          const response=await geminiApiRequest(GEMINI_URL,apiKey,{
+            model,input,store:false,
+            response_format:{type:'text',mime_type:'application/json',
+              schema:{type:'object',properties:{
+                descriptions:{type:'array',items:{type:'string'}},
+                selections:{type:'array',items:{type:'boolean'}}},
+                required:['descriptions','selections']}}
+          });
+          const raw=geminiTextFromReply(response).trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+          if(!raw){const e=new Error('Gemini returned no model text');e.transient=true;throw e;}
+          let parsed;
+          try{parsed=JSON.parse(raw);}catch{const e=new Error('Gemini answer was not valid JSON');e.transient=true;throw e;}
+          const bits=parsed?.selections;
+          if(!Array.isArray(bits)||bits.length!==8||bits.some(v=>typeof v!=='boolean')){
+            const e=new Error('Gemini did not return eight true/false answers');e.transient=true;throw e;
+          }
+          return bits;
+        }catch(err){
+          lastError=err;
+          if(!err.transient&&err.status!==404)throw err;
+          log('Gemini '+model+' attempt failed ('+String(err.message||err).slice(0,80)+')','warn');
+        }
+      }
+    }
+    if(lastError&&lastError.status===404)lastError.transient=true;
+    throw lastError||new Error('Gemini unavailable');
+  }
   async function classifyPhotoChallenge(question,tiles){
     const apiKey=String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim();
-    if(!apiKey)throw new Error('Photographic CAPTCHA requires a Gemini API key: Advanced > Set Gemini Vision key. CapSolver does not document this custom grid.');
+    if(!apiKey)throw new Error('Photographic CAPTCHA requires a Gemini API key: Advanced > Set Gemini Vision key.');
     if(!String(question||'').trim())throw new Error('Photo challenge question not visible');
+    if(tiles.length!==8)throw new Error('Not a complete eight-photo puzzle');
     const images=await Promise.all(tiles.map(t=>photoImageBase64(t.img.currentSrc||t.img.src)));
-    const prompt='Read and understand this exact image-selection question: '+JSON.stringify(String(question))+
-      '. Examine the eight separate photographs supplied in order. For EACH photograph decide whether '+
-      'a human following that exact question would SELECT it, including NOT, EXCEPT, ONLY, or any other negation. '+
-      'Return exactly eight booleans in an array named selections, one per image in order. '+
-      'True means select that image, false means do not select it. Do not simply label the category '+
-      'and do not reverse the instruction. Never guess if the question or images are unclear.';
+    const prompt='You are solving an image-selection puzzle. The exact question is: '+JSON.stringify(String(question))+
+      '. Eight separate photographs follow, numbered 1 to 8. Work in two steps. '+
+      'STEP 1: in "descriptions", write one short sentence per photograph (eight strings, in order) saying exactly what is visible, '+
+      'including small, partial, dark, blurred, distant or cropped objects. '+
+      'STEP 2: in "selections", return eight booleans in the same order. true means a person following the question '+
+      'exactly would select that photograph. Judge every photograph individually and do not skip any that genuinely match. '+
+      'Apply NOT, EXCEPT, ONLY and any other negation literally. Do not reverse the instruction.';
     const input=[{type:'text',text:prompt}];
     for(let i=0;i<images.length;i++){
       input.push({type:'text',text:'Photograph '+(i+1)+' of 8'});
       input.push({type:'image',data:images[i].data,mime_type:images[i].mimeType});
     }
-    // Prefer a reliable low-latency model. If Google is temporarily overloaded,
-    // retry once, then switch to the documented image-capable Flash-Lite model.
-    const payload={
-      model:GEMINI_MODEL,input,store:false,
-      response_format:{
-        type:'text',mime_type:'application/json',
-        schema:{type:'object',properties:{selections:{type:'array',items:{type:'boolean'}}},
-          required:['selections']}
+    const votes=[];let lastError=null;
+    const first=await Promise.allSettled([geminiPhotoPass(apiKey,input),geminiPhotoPass(apiKey,input),geminiPhotoPass(apiKey,input)]);
+    for(const r of first){
+      if(r.status==='fulfilled')votes.push(r.value);
+      else{
+        lastError=r.reason;
+        if(r.reason&&!r.reason.transient&&r.reason.status!==404)throw r.reason; // e.g. bad API key
       }
-    };
-    let response=null,lastError=null;
-    for(const model of [GEMINI_MODEL,GEMINI_FALLBACK_MODEL]){
-      payload.model=model;
-      for(let attempt=0;attempt<2;attempt++){
-        if(attempt)await sleep(1300+Math.floor(Math.random()*750));
-        try{
-          response=await geminiApiRequest('https://generativelanguage.googleapis.com/v1beta/interactions',apiKey,payload);
-          log('Photo classification response received from '+model,'info');
-          break;
-        }catch(err){
-          lastError=err;
-          if(!err.transient && err.status!==404)throw err;
-          log('Gemini '+model+' unavailable ('+(err.status||'timeout')+')'+
-            (model===GEMINI_MODEL?' — will retry/fallback':' — will retry'),'warn');
-        }
-      }
-      if(response)break;
     }
-    if(!response){
-      const error=lastError||new Error('All Gemini photo models unavailable');
-      if(error.status===404)error.transient=true;
-      throw error;
+    // Need an odd number (at least 3 ideally, minimum 1 pair agreeing) so a majority exists.
+    for(let extra=0;extra<3&&(votes.length<2||votes.length%2===0);extra++){
+      try{votes.push(await geminiPhotoPass(apiKey,input));}catch(err){lastError=err;}
     }
-    // The REST Interactions API returns steps[].content[].text. output_text is
-    // primarily an SDK convenience property and usually absent from raw JSON.
-    const interaction=response?.interaction||response;
-    const steps=Array.isArray(interaction?.steps)?interaction.steps:[];
-    const modelOutputs=steps.filter(step=>step?.type==='model_output');
-    let raw=modelOutputs.flatMap(step=>Array.isArray(step.content)?
-      step.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text):[]).join('');
-    if(!raw&&typeof interaction?.output_text==='string')raw=interaction.output_text;
-    if(!raw&&Array.isArray(interaction?.output)){
-      raw=interaction.output.flatMap(part=>Array.isArray(part?.content)?
-        part.content.filter(c=>typeof c.text==='string').map(c=>c.text):
-        (typeof part?.text==='string'?[part.text]:[])).join('');
+    if(votes.length<2||votes.length%2===0){
+      const e=lastError||new Error('Gemini gave too few usable answers');
+      e.transient=true;throw e;
     }
-    if(!raw){
-      const status=String(interaction?.status||'unknown');
-      const stepTypes=steps.map(step=>String(step?.type||'?')).slice(-6).join(',');
-      throw new Error('Gemini no model text (status '+status+', steps '+(stepTypes||'none')+')');
-    }
-    let parsed;
-    try{parsed=JSON.parse(raw);}catch{throw new Error('Gemini classification was not valid JSON');}
-    const bits=parsed?.selections;
-    if(!Array.isArray(bits)||bits.length!==8||bits.some(v=>typeof v!=='boolean'))
-      throw new Error('Gemini returned no usable eight-image selection answer');
-    const chosen=bits.flatMap((selected,i)=>selected?[tiles[i].index]:[]);
+    const need=Math.floor(votes.length/2)+1;
+    const final=[...Array(8).keys()].map(i=>votes.filter(v=>v[i]).length>=need);
+    const split=[...Array(8).keys()].filter(i=>{const n=votes.filter(v=>v[i]).length;return n>0&&n<votes.length;});
+    const chosen=final.flatMap((on,i)=>on?[tiles[i].index]:[]);
+    log('Gemini vote ('+votes.length+' answers): '+chosen.length+' tile(s) selected'+
+      (split.length?'; disagreement on photo(s) '+split.map(i=>i+1).join(','):'; unanimous'),'info');
     if(!chosen.length||chosen.length===8)
       throw new Error('Photo classification ambiguous (0 or 8 matching tiles); refusing to submit');
     return chosen;
   }
+
   function clickPhotoTile(tile){
     const i=tile.img;
     const target=i.closest('button,[role="button"],.cursor-pointer')||i.parentElement;
@@ -4810,23 +4735,8 @@ async function garageApiSweep() {
       if(!equalPhotoIndices(alreadySelected,[]))throw new Error('Photo grid already has selected tiles; leaving manual selections untouched');
       const original=tiles.map(t=>t.img.currentSrc||t.img.src).join('|');
       log('Photo classification: '+dom.instruction,'info');
-      let chosen;
-      try{
-        chosen=await classifyPhotoChallenge(dom.instruction,tiles);
-      }catch(geminiError){
-        const enabled=GM_getValue(QWEN_ENABLED_STORE,true)!==false;
-        const backupKey=String(GM_getValue(QWEN_KEY_STORE,'')||'').trim();
-        if(!enabled||!backupKey)throw geminiError;
-        log('Gemini failed; trying OpenRouter whole-grid vision backup','warn');
-        try{chosen=await classifyPhotoWithOpenRouter(dom.instruction,tiles);}
-        catch(qwenError){
-          const failure=new Error('Gemini: '+String(geminiError.message||'failed')+
-            ' / OpenRouter: '+String(qwenError.message||'failed'));
-          failure.transient=Boolean(geminiError.transient||qwenError.transient);
-          throw failure;
-        }
-      }
-            const current=photoTiles();
+      const chosen=await classifyPhotoChallenge(dom.instruction,tiles);
+      const current=photoTiles();
       if(current.length!==8||current.map(t=>t.img.currentSrc||t.img.src).join('|')!==original)
         throw new Error('Challenge changed while AI was processing');
       for(let n=0;n<chosen.length;n++){
@@ -5472,10 +5382,7 @@ async function garageApiSweep() {
       st.challenge&&!dom?'Challenge required, but its image is not visible':
       dom?'Visible challenge is not an eight-photo grid':'No visible photo challenge';
     const gemini=Boolean(String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim());
-    const qwen=Boolean(String(GM_getValue(QWEN_KEY_STORE,'')||'').trim());
     out.textContent='Detection: '+state+'\nGemini key: '+(gemini?'saved':'missing')+
-      ' · OpenRouter backup: '+(GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF')+
-      ' / '+(qwen?'key saved':'key missing')+
       '\nLatest image test: '+solverLastTest+
       (solverLastError?'\nLast failure: '+solverLastError:'');
   }
@@ -5489,26 +5396,6 @@ async function garageApiSweep() {
       (Array.isArray(interaction.output)?interaction.output.flatMap(item=>
         Array.isArray(item?.content)?item.content.filter(part=>typeof part.text==='string').map(part=>part.text):
         (typeof item?.text==='string'?[item.text]:[])).join(''):'');
-  }
-  async function testQwenBrowserRoute(){
-    const key=String(GM_getValue(QWEN_KEY_STORE,'')||'').trim();
-    if(!key){solverTestNote('OpenRouter API key missing','warn');return;}
-    const chosen=String(GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)||QWEN_DEFAULT_MODEL);
-    const model=QWEN_MODELS.includes(chosen)?chosen:QWEN_DEFAULT_MODEL;
-    solverTestNote('Testing OpenRouter image generation route with '+model+'…');
-    try{
-      const reply=await qwenVisionRequest(key,QWEN_URL,'POST',{
-        model,max_tokens:120,
-        messages:[{role:'user',content:[
-          {type:'text',text:'Image API connectivity test. Reply with the single word OK.'},
-          {type:'image_url',image_url:{url:'data:image/png;base64,'+SOLVER_TEST_IMAGE}}
-        ]}]
-      });
-      const textReply=reply?.choices?.[0]?.message?.content;
-      if(typeof textReply!=='string'||!textReply.trim())
-        throw new Error('OpenRouter returned no image-test response');
-      solverTestNote('OpenRouter image request passed ('+model+'). This does not guarantee CAPTCHA accuracy.','good');
-    }catch(err){solverLastError=String(err.message||err).slice(0,140);solverTestNote('OpenRouter failed: '+solverLastError,'warn');}
   }
   async function testGeminiBrowserRoute(){
     const key=String(GM_getValue(GEMINI_KEY_STORE,'')||'').trim();
@@ -5527,29 +5414,7 @@ async function garageApiSweep() {
   }
 
   document.addEventListener('click',e=>{
-    if(e.target?.closest?.('#mbx-qwen-enabled')){
-      const next=GM_getValue(QWEN_ENABLED_STORE,true)===false;
-      GM_setValue(QWEN_ENABLED_STORE,next);attemptedSolves.clear();
-      log('OpenRouter vision backup '+(next?'ON':'OFF'),'info');
-      renderBody();if(next)inspectChallenge();return;
-    }
-    if(e.target?.closest?.('#mbx-set-qwen-key')){
-      const hasKey=Boolean(String(GM_getValue(QWEN_KEY_STORE,'')||'').trim());
-      const message=hasKey?
-        'OpenRouter API key is saved. Enter a new key, CLEAR to remove, or Cancel to keep it.':
-        'Enter OpenRouter API key for the vision backup (OpenRouter, openrouter.ai/keys):';
-      const entered=window.prompt(message,'');
-      if(entered===null)return;
-      const value=entered.trim();
-      if(value.toUpperCase()==='CLEAR')GM_setValue(QWEN_KEY_STORE,'');
-      else if(value)GM_setValue(QWEN_KEY_STORE,value);
-      else return;
-      attemptedSolves.clear();
-      log(value.toUpperCase()==='CLEAR'?'OpenRouter key cleared':'OpenRouter key saved locally in Tampermonkey','info');
-      renderBody();if(value.toUpperCase()!=='CLEAR')inspectChallenge();return;
-    }
-    if(e.target?.closest?.('#mbx-test-qwen-route')){testQwenBrowserRoute();return;}
-        if(e.target?.closest?.('#mbx-test-gemini-route')){testGeminiBrowserRoute();return;}
+    if(e.target?.closest?.('#mbx-test-gemini-route')){testGeminiBrowserRoute();return;}
     if(!e.target?.closest?.('#mbx-set-gemini-key'))return;
     const value=window.prompt('Gemini API key for photographic challenges (stored in Tampermonkey):',
       String(GM_getValue(GEMINI_KEY_STORE,'')||''));
@@ -5559,14 +5424,6 @@ async function garageApiSweep() {
     log(value.trim()?'Gemini Vision key saved locally':'Gemini Vision key cleared','info');
     if(value.trim())inspectChallenge();
   });
-  document.addEventListener('change',e=>{
-    if(e.target?.id!=='mbx-qwen-model')return;
-    if(!QWEN_MODELS.includes(e.target.value))return;
-    GM_setValue(QWEN_MODEL_STORE,e.target.value);
-    attemptedSolves.clear();
-    log('OpenRouter backup model: '+e.target.value,'info');
-  });
-
     /* =========================================================
    *  MAIN LOOP
    * ========================================================= */
@@ -6175,7 +6032,6 @@ async function garageApiSweep() {
     ['Gym, bosses and busting','rank','','energy jail'],
     ['Resource thresholds / priority','strategy','','nerve focus wit burst'],
     ['Gemini AI key and connection','solver','','captcha solver'],
-    ['OpenRouter vision backup','solver','','api key qwen openrouter model captcha'],
     ['Challenge reload','solver','','captcha refresh'],
     ['All module switches','modules','','activities on off'],
     ['Garage safety and fees','settings','garage','protected capacity'],
@@ -6253,7 +6109,7 @@ async function garageApiSweep() {
             <button data-cmd-page="cash">Cash<small>Empire · Jobs</small></button>
             <button data-cmd-page="rank">Ranking<small>Crimes · GTA</small></button>
             <button data-cmd-page="travel">A/B travel<small>XP · resource refill</small></button>
-            <button data-cmd-page="solver">AI solver<small>Gemini · OpenRouter</small></button>
+            <button data-cmd-page="solver">AI solver<small>Gemini</small></button>
           </div>`+
         cmdSection('Quick switches',cmdModule('bullets','Buy bullets')+
           cmdModule('garage','Crusher and garage')+
@@ -6332,24 +6188,16 @@ async function garageApiSweep() {
           `<div class="mbx-muted" id="mbx-travel-state">${escapeHtml(st.travelStatus||'Waiting for first transit check')}</div>`)+
         `<div class="mbx-foot">Travel can replenish nerve, focus and wit and grant rank XP. The bot logs observed resource gains, not guessed amounts. Active OCs and unresolved paid actions take priority.</div>`;
     }else if(tab==='solver'){
-      html=title('AI solver','Both providers and controls are on this page.')+
+      html=title('AI solver','Gemini vision controls are on this page.')+
         `<div class="mbx-section"><div class="mbx-st">Live diagnostics</div>
           <div id="mbx-solver-diagnostics" style="white-space:pre-line;font-size:10px;line-height:1.6;color:#cbddec"></div>
           <button class="mbx-action" id="mbx-cmd-recheck" type="button">Recheck visible challenge</button></div>`+
         cmdSection('Challenge handling',cmdToggle('autoSolveChallenges','Automatically solve')+
           cmdToggle('challengeAssist','Show challenge information')+
           `<button class="mbx-action" id="mbx-cmd-captcha-reload">Reload visible CAPTCHA</button>`)+
-        cmdSection('Gemini (primary)',`<div class="mbx-actions">
+        cmdSection('Gemini vision solver',`<div class="mbx-actions">
             <button class="mbx-action" id="mbx-set-gemini-key">Set Gemini key</button>
-            <button class="mbx-action" id="mbx-test-gemini-route">Test Gemini</button></div>`)+
-        cmdSection('OpenRouter (backup)',`<div class="mbx-actions">
-            <button class="mbx-action" id="mbx-qwen-enabled">Backup ${GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
-            <button class="mbx-action" id="mbx-set-qwen-key">${GM_getValue(QWEN_KEY_STORE,'')?'Change API key':'Set API key'}</button></div>
-            <div class="mbx-grid"><div class="mbx-field"><label>Vision model</label>
-              <select id="mbx-qwen-model">${QWEN_MODELS.map(m=>
-                `<option value="${m}" ${GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)===m?'selected':''}>${m}</option>`).join('')}</select></div>
-              <div class="mbx-field"><label>Connection</label><button class="mbx-action" id="mbx-test-qwen-route">Test OpenRouter</button></div></div>
-            <div class="mbx-foot">Backup runs if Gemini fails. Default models are free on OpenRouter (limited to 50 requests/day, or 1,000/day after buying $10 credit once). Models without :free use your credit.</div>`);
+            <button class="mbx-action" id="mbx-test-gemini-route">Test Gemini</button></div>`);
     }else if(tab==='more'){
       html=title('Tools & settings','Direct links to all the original controls.')+
         cmdSection('Automation',cmdLink('Travel A/B · XP & resources','travel')+
@@ -6799,17 +6647,10 @@ async function garageApiSweep() {
           <div class="tog"><span>Close achievement &amp; level-up pop-ups</span><div class="sw" data-b="closePopups"></div></div>
           <div class="tog"><span>Detect and describe challenges</span><div class="sw" data-b="challengeAssist"></div></div>
           <div class="tog"><span>Auto-solve supported CAPTCHAs (local)</span><div class="sw" data-b="autoSolveChallenges"></div></div>
-          <div class="hint">Gemini analyses the full eight-image question first. If it fails, OpenRouter vision can assess the same entire puzzle. Uncertain outcomes stay manual.</div>
-          <div class="section-head">Primary · Google Gemini</div>
+          <div class="hint">Gemini describes and judges all eight photos three times and the majority decides each tile. Uncertain outcomes stay manual.</div>
+          <div class="section-head">Google Gemini vision</div>
           <button type="button" class="soft-btn" id="mbx-set-gemini-key">Set Gemini Vision key</button>
           <button type="button" class="soft-btn" id="mbx-test-gemini-route">Test Gemini connection</button>
-          <div class="section-head">Backup · OpenRouter Vision</div>
-          <button type="button" class="soft-btn" id="mbx-qwen-enabled">OpenRouter backup: ${GM_getValue(QWEN_ENABLED_STORE,true)!==false?'ON':'OFF'}</button>
-          <button type="button" class="soft-btn" id="mbx-set-qwen-key">Set OpenRouter API key ${GM_getValue(QWEN_KEY_STORE,'')?'(saved)':'(not set)'}</button>
-          <label class="f" for="mbx-qwen-model">OpenRouter model</label>
-          <select id="mbx-qwen-model">${QWEN_MODELS.map(m=>`<option value="${m}" ${GM_getValue(QWEN_MODEL_STORE,QWEN_DEFAULT_MODEL)===m?'selected':''}>${m}</option>`).join('')}</select>
-          <button type="button" class="soft-btn" id="mbx-test-qwen-route">Test OpenRouter connection</button>
-          <div class="hint">Default models are free on OpenRouter (limited to 50 requests/day, or 1,000/day after buying $10 credit once). Models without :free use your credit. Its key is held in local Tampermonkey settings and used only for OpenRouter API requests.</div>
           <div class="row2">
             <div><label class="f">Refresh if stuck (min)</label><input type="number" min="0" data-k="stuckReloadMins"></div>
             <div><label class="f">Refresh every (min)</label><input type="number" min="0" data-k="autoReloadMins"></div>
