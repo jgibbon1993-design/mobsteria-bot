@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mobsteria Bot V2 + Local CAPTCHA
 // @namespace    kyle.mobsteria
-// @version      2.3.79
+// @version      2.3.80
 // @description  Automates Mobsteria: rotating crimes (pickpocket, car break-ins, shoplifting, burglary), GTA, heists, gym, jobs, mob bosses, dailies/contracts/syndicate, MOB Pass, organised crime, drug trading runs, drug crafting + smuggling, jail busts and jail-time activities. Adds configurable strategy scheduling, presets, telemetry and diagnostics while preserving the local CAPTCHA solver.
 // @match        https://mobsteria.com/*
 // @match        https://www.mobsteria.com/*
@@ -629,7 +629,7 @@
     const remaining=Math.max(0,target-current);
     // Sleep close to the predicted high-water time, not an arbitrary three
     // minutes. Capped at 30 minutes so rate changes are eventually rechecked.
-    return Math.max(30000,Math.min(1800000,remaining/Math.max(.1,rate)*60000*.90));
+    return Math.max(5000,Math.min(1800000,remaining/Math.max(.1,rate)*60000*.90));
   }
   function idleModuleDelay(key) {
     // Three-minute OC actions need quick, *state-aware* checks. Ordinary
@@ -680,7 +680,7 @@
       const resource=MODULE_RESOURCE[key];
       if(RANK_MODULES.some(([k])=>k===key)&&resource){
         const r=rankReadyState(key,resource);
-        m.refillWait=!!(S.scheduler.batchResources&&r.enabled&&!r.active&&r.cap>0&&r.current<r.target);
+        m.refillWait=!!(r.enabled&&!r.active&&r.cap>0&&r.current<r.target);
       }
     }
     if(RANK_MODULES.some(([k])=>k===key))rankDebug('rank module result',{
@@ -859,8 +859,13 @@
       st.resourceObservations[k]={current,at:sampleAt,actionAt:st.lastActionAt};
     }
   }
+  const RANK_SNAPSHOT_MS = 15000;
+  function rankRefillPending() {
+    return RANK_MODULES.some(([key])=>S.modules[key]&&metric(key).refillWait&&!metric(key).consecutiveErrors);
+  }
   async function refreshChar(force) {
-    if (!force && now() - st.lastCharAt < 45000 && st.char) return st.char;
+    const maxAge=rankRefillPending()?RANK_SNAPSHOT_MS:45000;
+    if (!force && now() - st.lastCharAt < maxAge && st.char) return st.char;
     const latest = effectiveResourceSnapshot(await GET('/character-updates'));
     learnResourceRegen(latest);
     st.char = latest;
@@ -891,13 +896,14 @@
     const at=now();
     if(interval&&debugTimes.has(key)&&at-debugTimes.get(key)<interval)return;
     debugTimes.set(key,at);
-    console.info('[Mobsteria 2.3.78] '+event,{time:new Date(at).toISOString(),...details});
+    console.info('[Mobsteria 2.3.80] '+event,{time:new Date(at).toISOString(),...details});
   }
   const RANK_MODULES=[['crimes','nerve'],['gta','focus'],['heists','wit']];
   function rankReadyState(key,resource,at=now()){
     const current=Number(res(resource).current),cap=Number(res(resource).max);
     const floor=Math.max(resource==='nerve'?num(S.crimes.keepNerve):0,resourceFloor(resource));
-    const target=cap>0?Math.ceil(cap*(S.scheduler.batchResources?resourceStartPct(resource):85)/100):null;
+    const target=cap>0?(S.scheduler.batchResources?Math.ceil(cap*resourceStartPct(resource)/100):
+       Math.min(Math.ceil(cap*.85),st.resourceTargets[resource]?.cap===cap?st.resourceTargets[resource].target:Math.ceil(cap*.85))):null;
     const m=metric(key),active=!!(S.scheduler.batchResources&&st.resourceCycles[resource]);
     const enabled=!!S.modules[key]&&(key!=='crimes'||anyCrimeEnabled());
     const valid=Number.isFinite(current)&&Number.isFinite(cap)&&cap>0;
@@ -4446,7 +4452,7 @@ async function garageApiSweep() {
         backoffMs:Math.max(0,m.nextAllowed-now())};
     }
     const snapshot = {
-      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.78',
+      schema:'mobsteria-v2.3-diagnostics', time:new Date().toISOString(), version:'2.3.80',
       // No bearer tokens, cookies, or NTFY destination. Action logs may mention game character names.
       strategy:S.scheduler.mode, objective:objective(), priority:moduleKeys(),
       rewardLearning:Object.fromEntries(Object.entries(rewardObservations).map(([id,v])=>[id,{samples:v.xpCount,averageXp:v.xpCount?v.totalXp/v.xpCount:null}])) ,
@@ -5444,7 +5450,7 @@ async function garageApiSweep() {
   }
 
   async function tick() {
-    if (!S.running || st.busy || st.challenge || now() < st.nextAction){
+    if (!S.running || st.busy || st.challenge || now() < Math.max(st.nextAction,apiHoldUntil)){
       rankDebug('scheduler waiting',{running:S.running,busy:st.busy,challenge:!!st.challenge,nextCheckMs:Math.max(0,st.nextAction-now()),module:st.activeModule||null},30000);return;
     }
     if (!canRunTab()) { st.otherTab = true;rankDebug('scheduler waiting: another tab owns session',{},30000); renderStatus(); return; }
@@ -5541,15 +5547,16 @@ async function garageApiSweep() {
           Math.max(250,rand(Number(S.delays.min)||2500,Number(S.delays.max)||6000));
         st.nextAction=Math.max(apiHoldUntil,now()+actionGap);
       }else{
-        // All modules were empty or waiting for a real resource/cooldown.
-        // Avoid repeatedly polling the server when no work is available.
-        const eligibleTimes=moduleKeys().filter(k=>S.modules[k]).map(k=>metric(k).nextAllowed).filter(t=>t>now());
-        const soonest=eligibleTimes.length ? Math.min(...eligibleTimes)-now() : Infinity;
+        // Sleep until the earliest real deadline, not a fixed idle floor.
+        // Refresh a pending rank refill independently of longer passive waits.
+        const at=now();
+        const eligibleTimes=moduleKeys().filter(k=>S.modules[k]).map(k=>metric(k).nextAllowed).filter(t=>t>at);
+        const soonest=eligibleTimes.length ? Math.min(...eligibleTimes)-at : Infinity;
         const cadence=S.scheduler.mode==='xp'
           ?Math.min(20000,(Number(S.scheduler.idleCadenceSeconds)||60)*1000)
           :(Number(S.scheduler.idleCadenceSeconds)||60)*1000;
-        st.nextAction=now()+Math.max(S.scheduler.mode==='xp'?12000:20000,
-          Math.min(cadence,soonest))+rand(0,3000);
+        const refillRefresh=rankRefillPending()?Math.max(1000,st.lastCharAt+RANK_SNAPSHOT_MS-at):Infinity;
+        st.nextAction=Math.max(apiHoldUntil,at+Math.max(1000,Math.min(cadence,soonest,refillRefresh)));
       }
 
     } catch (e) {
@@ -5635,7 +5642,7 @@ async function garageApiSweep() {
     }
   }, 3000);
 
-  setInterval(tick, 5000); // Cheap in-memory wakeup, not an API poll.
+  setInterval(tick, 1000); // Cheap in-memory wakeup; deadlines still gate requests.
   // When stopped, one initial character read and a manual refresh suffice.
 
   /* ---- Watchdog: only reload for lost healthy polling, not normal resource idling. ---- */
@@ -5933,7 +5940,7 @@ async function garageApiSweep() {
     root = el('div', { id: 'mbx' });
     root.innerHTML = `
       <div class="hd"><span class="dot" id="mbx-dot"></span>
-        <div class="ttl">MOB CTRL <span class="v">2.3.78</span></div>
+        <div class="ttl">MOB CTRL <span class="v">2.3.80</span></div>
         <button id="mbx-quick-run" class="soft-btn" type="button" title="Start or stop">${S.running?'Stop':'Start'}</button>
         <button id="mbx-captcha-refresh" class="soft-btn" type="button" title="Reload CAPTCHA" hidden>New CAPTCHA</button>
         <button id="mbx-min" class="ib" type="button" title="Minimise / expand">−</button></div>
@@ -6840,7 +6847,7 @@ async function garageApiSweep() {
   function boot() {
     if (!document.body) return setTimeout(boot, 500);
     buildUI();
-    log('Mobsteria v2.3.78 loaded — verified Legacy data endpoint and complete talent catalog', 'info');
+    log('Mobsteria v2.3.80 loaded — deadline-aware scheduler and fresh resource refill checks', 'info');
     inspectChallenge();
     refreshChar(true).catch(() => {});
     log(S.running ? 'Loaded - bot is running' : 'Loaded - press Start', 'info');
